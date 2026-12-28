@@ -1,0 +1,745 @@
+// voice-ai.js — Mobile & Desktop Conversational Voice AI + WhatsApp Order Parser
+// Supports:
+// 1) Rotating Gemini API keys + multi-model fallback + offline local parser
+// 2) Phonetic & Levenshtein fuzzy matching across all 1,762 spice products ("chhari" -> "Achari Masala")
+// 3) Self-corrections ("8826083725 ... 25 nahi 24", "2 ki jagah 5 kilo")
+// 4) Conversational Intent ("replace" fresh order without stale bleed vs "update" current bill)
+
+import { getActiveKey, rotateToNextKey, getAllGeminiKeys } from './keys.js';
+
+const AUDIO_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash'
+];
+
+const TEXT_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-3.5-flash-lite-preview',
+  'gemma-4-31b-it'
+];
+
+const HINGLISH_SYNONYMS = {
+  haldi: 'turmeric',
+  mirch: 'chilli',
+  mirchi: 'chilli',
+  lal: 'red',
+  kashmiri: 'kashmiri',
+  dhaniya: 'coriander',
+  jeera: 'cumin',
+  jira: 'cumin',
+  kali: 'black',
+  saunf: 'fennel',
+  elaichi: 'cardamom',
+  ilaychi: 'cardamom',
+  laung: 'cloves',
+  dalchini: 'cinnamon',
+  hing: 'asafoetida',
+  methi: 'fenugreek',
+  rai: 'mustard',
+  til: 'sesame',
+  ajwain: 'carom',
+  namak: 'salt',
+  sonth: 'ginger',
+  amchur: 'dry mango',
+  aamchur: 'dry mango',
+  imli: 'tamarind',
+  tejpatta: 'bay leaf',
+  kalonji: 'nigella',
+  jaiphal: 'nutmeg',
+  javitri: 'mace',
+  chakri: 'star anise'
+};
+
+const GENERIC_SPICE_WORDS = new Set([
+  'masala', 'powder', 'seasoning', 'mix', 'spice', 'spices', 'blend',
+  'paste', 'salt', 'sauce', 'dip', 'whole', 'seeds', 'herb', 'herbs',
+  'jain', 'no', 'onion', 'garlic', 'special', 'super', 'royal', 'shahi',
+  'authentic', 'premium', 'indian', 'flavour', 'flavor'
+]);
+
+const CONVERSATIONAL_STOPWORDS = new Set([
+  'bhai', 'ek', 'bana', 'banao', 'de', 'do', 'dena', 'kar', 'karo', 'kardo',
+  'jisme', 'naam', 'name', 'hoga', 'uska', 'uski', 'usne', 'address', 'hai',
+  'hain', 'aur', 'and', 'for', 'ke', 'ka', 'ki', 'ko', 'se', 'mein', 'par',
+  'liya', 'liye', 'lene', 'chahiye', 'wala', 'wali', 'jo', 'wo', 'ye', 'yeh',
+  'phone', 'mob', 'mobile', 'no', 'number', 'pi', 'proforma', 'invoice', 'bill',
+  'order', 'rate', 'price', 'rupay', 'rupees', 'rs', 'kg', 'kilo', 'gm', 'gram',
+  'pcs', 'piece', 'box', 'pack', 'shipping', 'freight', 'transport', 'please', 'pls',
+  'mujhe', 'na', 'jagah', 'aise', 'nhi', 'nahi', 'mera', 'meri', 'same', 'to', 'ya', 'is', 'isme'
+]);
+
+function phoneticNorm(w) {
+  return String(w || '')
+    .toLowerCase()
+    .replace(/ph/g, 'f')
+    .replace(/sh/g, 's')
+    .replace(/ee/g, 'i')
+    .replace(/oo/g, 'u')
+    .replace(/aa/g, 'a')
+    .replace(/(.)\1+/g, '$1');
+}
+
+function levenshtein(a, b) {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp = Array.from({ length: m + 1 }, (_, i) => {
+    const row = new Array(n + 1).fill(0);
+    row[0] = i;
+    return row;
+  });
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[m][n];
+}
+
+function fuzzyTokenScore(tok, nameWords, nameL, catL) {
+  if (nameWords.includes(tok)) return { pts: 44, hit: true };
+  if (nameL.includes(tok)) return { pts: 28, hit: true };
+
+  // Phonetic & edit-distance match (e.g. "chhari" -> "achari", "kasmiri" -> "kashmiri")
+  if (tok.length >= 4) {
+    const tokPh = phoneticNorm(tok);
+    let bestSim = 0;
+    for (const nw of nameWords) {
+      if (nw.length < 4 || GENERIC_SPICE_WORDS.has(nw)) continue;
+      if (phoneticNorm(nw) === tokPh) return { pts: 38, hit: true };
+      const nwPh = phoneticNorm(nw);
+      const maxLen = Math.max(tokPh.length, nwPh.length);
+      const dist = levenshtein(tokPh, nwPh);
+      const sim = 1 - dist / maxLen;
+      if (sim >= 0.72 && dist <= 2 && sim > bestSim) {
+        bestSim = sim;
+      }
+    }
+    if (bestSim > 0) return { pts: Math.round(24 + bestSim * 12), hit: true };
+  }
+
+  if (catL.includes(tok)) return { pts: 6, hit: false };
+  return { pts: 0, hit: false };
+}
+
+function expandQueryTokens(text) {
+  const words = String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(w => w.length >= 2 && !CONVERSATIONAL_STOPWORDS.has(w));
+  const expanded = [];
+  const seen = new Set();
+  for (const w of words) {
+    if (!seen.has(w)) { seen.add(w); expanded.push(w); }
+    if (HINGLISH_SYNONYMS[w] && !seen.has(HINGLISH_SYNONYMS[w])) {
+      seen.add(HINGLISH_SYNONYMS[w]);
+      expanded.push(HINGLISH_SYNONYMS[w]);
+    }
+  }
+  return expanded;
+}
+
+export function findMatchingProducts(query, products, limit = 8) {
+  const tokens = expandQueryTokens(query);
+  if (!tokens.length) return [];
+  const qLower = String(query || '').toLowerCase().trim().replace(/\s+/g, ' ');
+  const qWords = qLower.replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
+
+  const distinctiveTokens = tokens.filter(t => !GENERIC_SPICE_WORDS.has(t));
+  const genericTokens = tokens.filter(t => GENERIC_SPICE_WORDS.has(t));
+
+  const scored = [];
+  for (const p of products) {
+    const nameL = p.name.toLowerCase();
+    const nameWords = nameL.replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
+    const catL = (p.category || '').toLowerCase();
+    let score = 0;
+    let distinctiveHits = 0;
+
+    if (nameL === qLower) score += 500;
+    else if (nameL.includes(qLower) && qLower.length >= 4) score += 160;
+
+    for (const tok of distinctiveTokens) {
+      const res = fuzzyTokenScore(tok, nameWords, nameL, catL);
+      score += res.pts;
+      if (res.hit) distinctiveHits++;
+    }
+
+    if (distinctiveTokens.length > 0 && distinctiveHits === 0) {
+      continue;
+    }
+
+    for (const tok of genericTokens) {
+      if (nameWords.includes(tok)) score += 5;
+      else if (nameL.includes(tok)) score += 2;
+      else if (catL.includes(tok)) score += 2;
+    }
+
+    if (qWords.includes('masala')) {
+      if (catL === 'seasoning' || catL === 'blended spices' || catL === 'spice mix') score += 6;
+      if (nameL.includes('mayo') || nameL.includes('dip') || nameL.includes('sauce')) score -= 6;
+    }
+
+    if (distinctiveTokens.length > 0) {
+      score += Math.round((distinctiveHits / distinctiveTokens.length) * 30);
+    }
+
+    if (!tokens.includes('jain') && nameL.startsWith('jain ')) {
+      score -= 8;
+    }
+
+    if (score > 0) scored.push({ product: p, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.product.name.length - b.product.name.length);
+  return scored.slice(0, limit).map(s => s.product);
+}
+
+function getCompactCatalogListForAudio(products) {
+  return products.map(p => `${p.id}|${p.name.replace(' (No Onion No Garlic)', ' (Jain)')}`).join('\n');
+}
+
+function getRelevantCatalogContext(transcriptOrText, products) {
+  const top = findMatchingProducts(transcriptOrText, products, 90);
+  if (top.length < 30) {
+    const ids = new Set(top.map(p => p.id));
+    for (const p of products) {
+      if (!ids.has(p.id)) {
+        top.push(p);
+        if (top.length >= 60) break;
+      }
+    }
+  }
+  return top.map(p => `${p.id}|${p.name}|${p.rate}`).join('\n');
+}
+
+export function matchCustomerFromList(nameOrPhone, customers) {
+  if (!nameOrPhone || !customers?.length) return null;
+  const q = String(nameOrPhone).toLowerCase().trim();
+  const digits = q.replace(/\D/g, '');
+  if (digits.length >= 8) {
+    const byPhone = customers.find(c => (c.phone || '').replace(/\D/g, '').includes(digits));
+    if (byPhone) return byPhone;
+  }
+  const exact = customers.find(c => c.name.toLowerCase() === q || (c.company || '').toLowerCase() === q);
+  if (exact) return exact;
+  return customers.find(c =>
+    c.name.toLowerCase().includes(q) || q.includes(c.name.toLowerCase())
+  ) || null;
+}
+
+// ── AUDIO RECORDER ─────────────────────────────────────────────────────────────
+export class VoiceRecorder {
+  constructor() {
+    this.mediaRecorder = null;
+    this.stream = null;
+    this.chunks = [];
+    this.mimeType = '';
+  }
+
+  static getSupportedMimeType() {
+    if (typeof MediaRecorder === 'undefined') return '';
+    const candidates = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4',
+      'audio/aac',
+      'audio/ogg;codecs=opus'
+    ];
+    for (const c of candidates) {
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(c)) return c;
+    }
+    return '';
+  }
+
+  async start() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error('Microphone recording is not supported on this browser. Please use the Text/Keyboard Mic mode below.');
+    }
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    this.mimeType = VoiceRecorder.getSupportedMimeType();
+    this.chunks = [];
+
+    const options = this.mimeType ? { mimeType: this.mimeType } : undefined;
+    this.mediaRecorder = new MediaRecorder(this.stream, options);
+    this.mimeType = this.mediaRecorder.mimeType || this.mimeType || 'audio/webm';
+
+    this.mediaRecorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) this.chunks.push(e.data);
+    };
+    this.mediaRecorder.start(250);
+  }
+
+  stop() {
+    return new Promise((resolve, reject) => {
+      if (!this.mediaRecorder) {
+        reject(new Error('Recorder not active'));
+        return;
+      }
+      this.mediaRecorder.onstop = async () => {
+        try {
+          const blob = new Blob(this.chunks, { type: this.mimeType || 'audio/webm' });
+          const base64 = await blobToBase64(blob);
+          this.cleanup();
+          resolve({ base64, mimeType: blob.type || this.mimeType || 'audio/webm', size: blob.size });
+        } catch (err) {
+          this.cleanup();
+          reject(err);
+        }
+      };
+      this.mediaRecorder.onerror = (err) => {
+        this.cleanup();
+        reject(err);
+      };
+      try {
+        this.mediaRecorder.stop();
+      } catch (err) {
+        this.cleanup();
+        reject(err);
+      }
+    });
+  }
+
+  cleanup() {
+    if (this.stream) {
+      this.stream.getTracks().forEach(t => { try { t.stop(); } catch {} });
+    }
+    this.stream = null;
+    this.mediaRecorder = null;
+  }
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const res = String(reader.result || '');
+      resolve(res.split(',')[1] || '');
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+// ── BROWSER LIVE SPEECH RECOGNITION ────────────────────────────────────────────
+export function isSpeechRecognitionSupported() {
+  return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+}
+
+export function createSpeechRecognition({ onResult, onError, onEnd, lang = 'en-IN' }) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return null;
+  const rec = new SR();
+  rec.lang = lang;
+  rec.continuous = true;
+  rec.interimResults = true;
+
+  rec.onresult = (event) => {
+    let finalText = '';
+    let interimText = '';
+    for (let i = 0; i < event.results.length; i++) {
+      const chunk = event.results[i][0]?.transcript || '';
+      if (event.results[i].isFinal) finalText += chunk + ' ';
+      else interimText += chunk + ' ';
+    }
+    if (onResult) onResult({ finalText: finalText.trim(), interimText: interimText.trim(), full: (finalText + interimText).trim() });
+  };
+  rec.onerror = (e) => { if (onError) onError(e); };
+  rec.onend = () => { if (onEnd) onEnd(); };
+  return rec;
+}
+
+// ── POST-PROCESSING HELPERS FOR SELF-CORRECTION ───────────────────────────────
+function resolveSelfCorrectedPhone(rawText, existingPhone = '') {
+  const text = String(rawText || '');
+  const fullMatches = [...text.matchAll(/(?:\+91[\s-]*)?([6-9]\d{9})\b/g)];
+  let phone = fullMatches.length ? fullMatches[fullMatches.length - 1][1] : existingPhone;
+
+  if (phone && phone.length === 10) {
+    const tailFix = text.match(/(\d{2,4})\s*(?:nahi|nhi|nai|na|not|ki jagah|instead of)\s*(\d{2,4})/i);
+    if (tailFix) {
+      const oldTail = tailFix[1];
+      const newTail = tailFix[2];
+      if (phone.endsWith(oldTail) && oldTail.length === newTail.length) {
+        phone = phone.slice(0, -oldTail.length) + newTail;
+      }
+    }
+  }
+  return phone;
+}
+
+// ── DETERMINISTIC LOCAL FALLBACK PARSER ────────────────────────────────────────
+export function parseOrderLocally(rawText, products, customers, currentDoc = null) {
+  const text = String(rawText || '').trim();
+  const lower = text.toLowerCase();
+
+  const hasExisting = !!(currentDoc && (currentDoc.billTo?.name || currentDoc.items?.length));
+  const looksLikeFollowupOnly = hasExisting && (
+    /\b(?:number|phone)\b/i.test(lower) && !/\b(?:kg|kilo|gm|gram|pcs|box|masala|powder|chilli|turmeric|cumin|seasoning)\b/i.test(lower)
+  );
+
+  if (looksLikeFollowupOnly) {
+    const fixedPhone = resolveSelfCorrectedPhone(text, currentDoc.billTo?.phone || '');
+    return {
+      source: 'local_fallback',
+      intent: 'update',
+      transcript: text,
+      docType: currentDoc.docType || 'INVOICE',
+      customer: { phone: fixedPhone },
+      items: []
+    };
+  }
+
+  const docType = (lower.includes('proforma') || /\bpi\b/.test(lower)) ? 'PI' : 'INVOICE';
+  const phone = resolveSelfCorrectedPhone(text, '');
+
+  const shipMatch = lower.match(/(?:shipping|freight|transport|delivery|bhada)\s*(?:charges?|rs\.?|₹)?\s*(\d+(?:\.\d+)?)/);
+  const shippingCost = shipMatch ? Number(shipMatch[1]) : 0;
+
+  const poMatch = text.match(/(?:po\s*(?:no|#|number)?[:\s-]*)([a-z0-9/-]{2,20})/i);
+  const poNumber = poMatch ? poMatch[1] : '';
+
+  const segments = text
+    .replace(/\band\b|\baur\b/gi, ',')
+    .split(/[,\n;]+/)
+    .map(s => s.trim())
+    .filter(Boolean);
+
+  let customerName = '';
+  let addressHint = '';
+  const items = [];
+
+  for (const seg of segments) {
+    const segL = seg.toLowerCase();
+    if (/^(?:shipping|freight|transport|bhada|phone|mob|mobile|pi|invoice)/.test(segL) && !/\d+\s*(?:kg|kilo|g|gm|pcs|box)/.test(segL)) {
+      continue;
+    }
+
+    const qtyMatch = segL.match(/(\d+(?:\.\d+)?)\s*(kg|kilo|g|gm|gram|pcs|pc|piece|box|pack|pkt|jar|bag)\b/);
+    const rateMatch = segL.match(/(?:@|rate|price|rs\.?|₹)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:ke rate|ka rate|per kg|rs\/kg|rupay|rs)/);
+
+    if (qtyMatch || rateMatch) {
+      const qty = qtyMatch ? Number(qtyMatch[1]) : 1;
+      const unitRaw = qtyMatch ? qtyMatch[2] : 'kg';
+      const unit = unitRaw.startsWith('k') ? 'kg' : unitRaw.startsWith('g') ? 'gm' : unitRaw;
+      const explicitRate = rateMatch ? Number(rateMatch[1] || rateMatch[2]) : null;
+
+      const cleanProdQuery = seg
+        .replace(/(\d+(?:\.\d+)?)\s*(kg|kilo|g|gm|gram|pcs|pc|piece|box|pack|pkt|jar|bag)\b/gi, ' ')
+        .replace(/(?:@|rate|price|rs\.?|₹)\s*\d+(?:\.\d+)?/gi, ' ')
+        .replace(/\d+(?:\.\d+)?\s*(?:ke rate|ka rate|per kg|rs\/kg|rupay|rs)/gi, ' ')
+        .replace(/(?:ek|bhai|please|banao|bana do|bhej do|chahiye|dena|for|ke liye|pi|proforma|invoice)/gi, ' ')
+        .trim();
+
+      const matches = findMatchingProducts(cleanProdQuery, products, 8);
+      if (matches.length > 0) {
+        const best = matches[0];
+        items.push({
+          action: 'set',
+          productId: best.id,
+          title: best.name,
+          qty,
+          unit,
+          rate: explicitRate !== null ? explicitRate : best.rate,
+          explicitRateProvided: explicitRate !== null,
+          ambiguous: matches.length > 1 && matches[0].name.toLowerCase() !== cleanProdQuery.toLowerCase(),
+          candidates: matches
+        });
+      } else if (cleanProdQuery.length >= 2) {
+        items.push({
+          action: 'set',
+          productId: null,
+          title: cleanProdQuery,
+          qty,
+          unit,
+          rate: explicitRate !== null ? explicitRate : 0,
+          explicitRateProvided: explicitRate !== null,
+          ambiguous: true,
+          candidates: []
+        });
+      }
+    } else if (!customerName && seg.length >= 2) {
+      const cleanedCust = seg
+        .replace(/(?:\+91[\s-]*)?[6-9]\d{9}/g, '')
+        .replace(/(?:phone|mob|mobile|no|pi|proforma|invoice|ke liye|for|bana do|banao)/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleanedCust) customerName = cleanedCust;
+    } else if (customerName && !addressHint && !/^(?:pi|invoice)/.test(segL)) {
+      const cleanedAddr = seg.replace(/(?:\+91[\s-]*)?[6-9]\d{9}/g, '').trim();
+      if (cleanedAddr && cleanedAddr.length >= 2) addressHint = cleanedAddr;
+    }
+  }
+
+  const matchedCustomer = matchCustomerFromList(customerName || phone, customers);
+
+  return {
+    source: 'local_fallback',
+    intent: 'replace',
+    transcript: text,
+    docType,
+    poNumber,
+    shippingCost,
+    note: '',
+    customer: matchedCustomer
+      ? { ...matchedCustomer, matchedExisting: true }
+      : {
+          name: customerName || '',
+          phone,
+          cityStatePin: addressHint,
+          matchedExisting: false
+        },
+    items
+  };
+}
+
+// ── GEMINI ROTATING MULTI-KEY / MULTI-MODEL PARSER ────────────────────────────
+async function callGeminiEndpoint({ model, apiKey, parts, useJsonMime = true, timeoutMs = 12000 }) {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const generationConfig = { temperature: 0.1 };
+  if (useJsonMime && !model.startsWith('gemma')) {
+    generationConfig.responseMimeType = 'application/json';
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let resp;
+  try {
+    resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        contents: [{ parts }],
+        generationConfig
+      })
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    const err = new Error(`AI API (${resp.status}): ${errText.slice(0, 180)}`);
+    err.status = resp.status;
+    throw err;
+  }
+
+  const data = await resp.json();
+  const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  if (!raw) throw new Error('Empty response from AI');
+
+  const cleaned = raw.replace(/```json/gi, '').replace(/```/g, '').trim();
+  const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+  return JSON.parse(jsonMatch ? jsonMatch[0] : cleaned);
+}
+
+function summarizeCurrentDoc(currentDoc) {
+  if (!currentDoc) return '(empty new form)';
+  const hasCust = !!(currentDoc.billTo?.name || currentDoc.billTo?.phone);
+  const hasItems = !!(currentDoc.items && currentDoc.items.length);
+  if (!hasCust && !hasItems) return '(empty new form)';
+  return JSON.stringify({
+    docType: currentDoc.docType,
+    customer: {
+      name: currentDoc.billTo?.name || '',
+      phone: currentDoc.billTo?.phone || '',
+      addressLine1: currentDoc.billTo?.addressLine1 || '',
+      cityStatePin: currentDoc.billTo?.cityStatePin || ''
+    },
+    shippingCost: currentDoc.shippingCost || 0,
+    items: (currentDoc.items || []).map(i => ({ title: i.title, qty: i.qty, unit: i.unit, rate: i.rate }))
+  });
+}
+
+export async function parseOrderWithAI({ audioBase64 = null, audioMime = 'audio/webm', transcriptText = '', products = [], customers = [], currentDoc = null }) {
+  const catalogContext = audioBase64
+    ? getCompactCatalogListForAudio(products)
+    : getRelevantCatalogContext(transcriptText, products);
+
+  const customerContext = customers.slice(0, 50).map(c => `${c.id}|${c.name}|${c.phone || ''}|${c.cityStatePin || ''}`).join('\n');
+  const currentSummary = summarizeCurrentDoc(currentDoc);
+
+  const instructionPrompt = `You are an intelligent Hinglish/Hindi/English Billing Assistant for "365 Spicery / L. V. Spices" (Indian Spice Wholesaler).
+
+CURRENT SCREEN FORM STATE:
+${currentSummary}
+
+EXISTING SAVED CUSTOMERS (id|name|phone|city):
+${customerContext || '(none saved yet)'}
+
+365 SPICERY PRODUCT CATALOG (${audioBase64 ? 'id|name' : 'id|name|defaultRate'}):
+${catalogContext}
+
+CRITICAL UNDERSTANDING RULES:
+1. **INTENT ("replace" vs "update"):**
+   - Use \`"intent": "replace"\` when the user describes a NEW customer/order (e.g. "Sonal seher mujhe 5 kilo achari masala...", "Dhruv ke liye PI bana do..."). Old fields from CURRENT SCREEN FORM STATE must NOT carry over!
+   - Use \`"intent": "update"\` ONLY when the user is editing/adding to the CURRENT SCREEN FORM STATE (e.g. "number 25 nahi 24 hai", "Kashmiri chilli ko 7 kilo kar de", "isme 2 kilo Jeera aur add kar de", "shipping 200 kar de", "isko PI bana de").
+2. **SELF-CORRECTIONS MID-SENTENCE (MANDATORY):**
+   - Users often correct themselves mid-sentence or in follow-up:
+     - Phone correction: "8826083725... 25 nahi 24 hai" -> FINAL phone is \`"8826083724"\`! (Or if editing CURRENT SCREEN FORM STATE where phone is \`8826083725\` and user says "25 nahi 24 kar de" -> output \`"8826083724"\`!).
+     - Quantity correction: "2 kilo Kashmiri chilli ... do ki jagah 5 kilo kar de" -> ONLY 1 item with FINAL qty \`5\`!
+     - Product correction: "Haldi nahi Jeera 10 kilo" -> ONLY \`Jeera\` 10 kg!
+     - Rate correction: "500 nahi 480 ke rate se" -> FINAL rate \`480\`!
+   - Discard crossed-out/earlier values and return ONLY the final intended value.
+3. **INDIAN PHONETIC SPICE MATCHING:**
+   - Match Indian accent variations against the catalog list (e.g., "achari / chhari / achhari masala" -> \`Achari Masala\`, "kasmiri mirchi" -> \`Kashmiri Chilli Powder\`, "haldi" -> Turmeric, "dhaniya" -> Coriander, "jeera" -> Cumin). Put the matching \`matchedProductId\` AND catalog \`spokenName\`.
+4. **DOCUMENT TYPE:**
+   - If user asks for "PI", "proforma", "quotation", or "estimate" -> \`"PI"\`. If updating an existing PI without asking to change type -> keep \`"PI"\`. Otherwise \`"INVOICE"\`.
+   - When \`"intent": "replace"\`, set unmentioned fields to empty/0 (\`shippingCost: 0\`, \`phone: ""\`, etc.).
+
+OUTPUT STRICT VALID JSON ONLY (no markdown):
+{
+  "intent": "replace" or "update",
+  "transcript": "clean verbatim transcript of what user said",
+  "docType": "PI" or "INVOICE",
+  "poNumber": "",
+  "shippingCost": null,
+  "orderDiscount": null,
+  "note": "",
+  "customer": {
+    "matchedId": "",
+    "name": "",
+    "company": "",
+    "phone": "",
+    "addressLine1": "",
+    "cityStatePin": "",
+    "gstin": ""
+  },
+  "items": [
+    {
+      "action": "set" or "add" or "remove",
+      "matchedProductId": "best catalog product id or empty string",
+      "spokenName": "clean product name (use catalog name if matched)",
+      "qty": 1,
+      "unit": "kg",
+      "spokenRate": null
+    }
+  ]
+}`;
+
+  const parts = [{ text: instructionPrompt }];
+  if (audioBase64) {
+    parts.push({ inline_data: { mime_type: audioMime || 'audio/webm', data: audioBase64 } });
+  } else {
+    parts.push({ text: `USER ORDER INPUT:\n${transcriptText}` });
+  }
+
+  const modelsToTry = audioBase64 ? AUDIO_MODELS : TEXT_MODELS;
+  const maxKeysPerModel = Math.min(2, Math.max(1, getAllGeminiKeys().length));
+  let lastError = null;
+
+  for (const model of modelsToTry) {
+    for (let k = 0; k < maxKeysPerModel; k++) {
+      const apiKey = getActiveKey();
+      if (!apiKey) break;
+      try {
+        const parsed = await callGeminiEndpoint({ model, apiKey, parts, useJsonMime: true });
+        rotateToNextKey();
+        return enrichParsedResult(parsed, products, customers, `ai:${model}`, currentDoc);
+      } catch (err) {
+        lastError = err;
+        rotateToNextKey();
+        if (err.status === 404 || err.status === 400) break;
+      }
+    }
+  }
+
+  if (transcriptText && transcriptText.trim().length >= 3) {
+    const localRes = parseOrderLocally(transcriptText, products, customers, currentDoc);
+    localRes.fallbackReason = lastError?.message || 'AI quota limit reached';
+    return localRes;
+  }
+
+  throw lastError || new Error('Voice AI failed across all rotating keys.');
+}
+
+function enrichParsedResult(parsed, products, customers, sourceTag, currentDoc = null) {
+  const prodById = new Map(products.map(p => [p.id, p]));
+  const custById = new Map(customers.map(c => [c.id, c]));
+
+  const intent = String(parsed.intent || '').toLowerCase() === 'update' ? 'update' : 'replace';
+  let matchedCust = parsed.customer?.matchedId ? custById.get(parsed.customer.matchedId) : null;
+  if (!matchedCust && (parsed.customer?.name || parsed.customer?.phone)) {
+    matchedCust = matchCustomerFromList(parsed.customer.name || parsed.customer.phone, customers);
+  }
+
+  const existingPhone = intent === 'update' ? (currentDoc?.billTo?.phone || '') : '';
+  const aiPhone = parsed.customer?.phone || '';
+  const correctedPhone = resolveSelfCorrectedPhone(parsed.transcript || '', aiPhone || existingPhone) || aiPhone;
+
+  const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+  const enrichedItems = rawItems.map(it => {
+    const spoken = String(it.spokenName || '').trim();
+    const candidates = findMatchingProducts(spoken, products, 8);
+    let prod = null;
+
+    if (it.matchedProductId) {
+      const idProd = prodById.get(it.matchedProductId);
+      if (idProd && (!spoken || candidates.some(c => c.id === idProd.id))) {
+        prod = idProd;
+      }
+    }
+    if (!prod && candidates.length > 0) {
+      prod = candidates[0];
+    }
+
+    const hasExplicitRate = it.spokenRate !== null && it.spokenRate !== undefined && it.spokenRate !== '' && !isNaN(Number(it.spokenRate));
+    const exactNameMatch = prod && prod.name.toLowerCase().trim() === spoken.toLowerCase();
+    const clearSingleMatch = prod && candidates.length === 1;
+
+    return {
+      action: it.action || 'set',
+      productId: prod ? prod.id : null,
+      title: prod ? prod.name : (spoken || 'Custom Item'),
+      qty: Math.max(0.01, Number(it.qty) || 1),
+      unit: it.unit || prod?.unit || 'kg',
+      rate: hasExplicitRate ? Number(it.spokenRate) : (prod ? prod.rate : 0),
+      explicitRateProvided: hasExplicitRate,
+      ambiguous: !prod || (!exactNameMatch && !clearSingleMatch && candidates.length > 1),
+      candidates: candidates.length ? candidates : (prod ? [prod] : [])
+    };
+  });
+
+  const rawDocType = String(parsed.docType || '').trim().toUpperCase();
+  const normalizedDocType = (rawDocType === 'PI' || rawDocType.includes('PROFORMA'))
+    ? 'PI'
+    : (intent === 'update' && !rawDocType ? (currentDoc?.docType || 'INVOICE') : 'INVOICE');
+
+  const rawName = parsed.customer?.name || '';
+  const rawComp = parsed.customer?.company || '';
+
+  return {
+    source: sourceTag,
+    intent,
+    transcript: parsed.transcript || '',
+    docType: normalizedDocType,
+    poNumber: parsed.poNumber ?? null,
+    shippingCost: (parsed.shippingCost === null || parsed.shippingCost === undefined) ? null : Number(parsed.shippingCost),
+    orderDiscount: (parsed.orderDiscount === null || parsed.orderDiscount === undefined) ? null : Number(parsed.orderDiscount),
+    note: parsed.note ?? null,
+    customer: matchedCust
+      ? {
+          ...matchedCust,
+          phone: correctedPhone || matchedCust.phone,
+          cityStatePin: parsed.customer?.cityStatePin || matchedCust.cityStatePin,
+          matchedExisting: true
+        }
+      : {
+          name: rawName,
+          company: (rawComp && rawComp.toLowerCase() !== rawName.toLowerCase()) ? rawComp : '',
+          phone: correctedPhone,
+          addressLine1: parsed.customer?.addressLine1 || '',
+          cityStatePin: parsed.customer?.cityStatePin || '',
+          gstin: parsed.customer?.gstin || '',
+          matchedExisting: false
+        },
+    items: enrichedItems
+  };
+}

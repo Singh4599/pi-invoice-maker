@@ -1,0 +1,21 @@
+{
+  "name": "365 Spicery — PI & Invoice Studio",
+  "short_name": "365 Invoice",
+  "description": "Mobile & Desktop Proforma Invoice (PI) and Tax Invoice Maker with Voice AI and Party Rate Memory",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#faf8f5",
+  "theme_color": "#991b1b",
+  "icons": [
+    {
+      "src": "assets/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "assets/favicon-32x32.png",
+      "sizes": "32x32",
+      "type": "image/png"
+    }
+  ]
+}

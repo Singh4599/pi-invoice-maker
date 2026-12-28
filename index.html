@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#7A0D16" />
+  <title>365 Spicery — PI &amp; Invoice Studio</title>
+  <meta name="description" content="Mobile, Tablet & Desktop Proforma Invoice (PI) and Invoice Dashboard for 365 Spicery / L. V. Spices." />
+
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32x32.png" />
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Playfair+Display:wght@600;700;800&display=swap" rel="stylesheet" />
+
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <link rel="stylesheet" href="css/style.css?v=3.2.0" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- MOBILE DRAWER BACKDROP -->
+    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+    <!-- SIDEBAR (Desktop & Tablet static; Mobile slide-over drawer) -->
+    <aside id="app-sidebar" class="sidebar" aria-label="Main navigation">
+      <div class="sidebar-brand">
+        <img src="assets/lv-emblem.png" alt="365 Spicery" class="brand-logo" />
+        <div class="brand-copy">
+          <div class="brand-name serif">365 Spicery</div>
+          <div class="brand-sub">L. V. SPICES</div>
+        </div>
+        <button type="button" id="btn-close-drawer" class="drawer-close-btn" aria-label="Close menu">✕</button>
+      </div>
+
+      <div class="sidebar-section-label">WORKSPACE</div>
+
+      <nav class="nav-list">
+        <button type="button" class="nav-btn active" data-view="dashboard">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5v-6H9v6H4a1 1 0 01-1-1v-9.5z"/></svg>
+          <span>Dashboard</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="create">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+          <span>Create PI / Invoice</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="records">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+          <span>Saved Records</span>
+          <span class="nav-badge" id="nav-records-count">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="customers">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>
+          <span>Parties &amp; Rates</span>
+          <span class="nav-badge" id="nav-customers-count">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="products">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+          <span>Catalog</span>
+          <span class="nav-badge crimson" id="nav-products-count">1,762</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button type="button" id="cloud-status-pill" class="footer-status-btn offline" title="Configure Firebase Cloud Sync">
+          <span class="status-dot"></span>
+          <span id="cloud-status-text">Saved locally</span>
+        </button>
+        <div class="footer-meta-row">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
+          <span id="ai-key-status">AI · 5 keys</span>
+        </div>
+        <button type="button" id="btn-open-settings" class="footer-set-btn">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+          <span>Settings &amp; Backup</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- MAIN COLUMN -->
+    <div class="main-column">
+      <!-- TOP BAR -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="btn-menu-toggle" class="icon-ghost-btn desktop-hamburger" aria-label="Toggle menu">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+
+          <div class="breadcrumb">
+            <span class="bc-root">Workspace</span>
+            <span class="bc-sep">/</span>
+            <span class="bc-current" id="topbar-heading">Dashboard</span>
+          </div>
+
+          <!-- Mobile Brand Header -->
+          <div class="mobile-header-brand">
+            <img src="assets/lv-emblem.png" alt="365 Spicery" class="mobile-crest" />
+            <div>
+              <div class="mobile-brand-title serif">365 Spicery</div>
+              <div class="mobile-brand-sub">L. V. SPICES</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div class="global-search-wrap">
+            <svg class="gs-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" id="global-search-input" placeholder="Search billing, parties, or documents..." autocomplete="off" />
+            <kbd class="gs-kbd">⌘ K</kbd>
+            <div id="global-search-results" class="search-dropdown" hidden></div>
+          </div>
+
+          <button type="button" id="btn-mobile-search" class="icon-ghost-btn mobile-only-btn" aria-label="Search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          </button>
+
+          <button type="button" id="btn-mobile-drawer" class="icon-ghost-btn mobile-only-btn" aria-label="Open menu">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="21" height="21"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+
+          <button type="button" id="btn-avatar-settings" class="avatar-badge" title="Settings &amp; Profile">LV</button>
+        </div>
+      </header>
+
+      <!-- WORKSPACE -->
+      <main class="workspace">
+
+        <!-- VIEW 0: EDITORIAL DASHBOARD -->
+        <section id="view-dashboard" class="view-section active">
+          <!-- HERO BANNER -->
+          <div class="hero-banner">
+            <div class="hero-bg-art" aria-hidden="true"></div>
+            <div class="hero-content">
+              <div class="hero-eyebrow-row">
+                <span class="hero-eyebrow">365 SPICERY</span>
+                <span class="hero-gold-rule"></span>
+              </div>
+              <h1 class="hero-title serif">Billing overview</h1>
+              <div class="hero-actions">
+                <button type="button" id="btn-dash-new-inv" class="hero-btn hero-btn-primary">
+                  <span class="hb-plus">+</span>
+                  <span>New Invoice</span>
+                </button>
+                <button type="button" id="btn-dash-new-pi" class="hero-btn hero-btn-outline">
+                  <svg class="hb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+                  <span>Proforma (PI)</span>
+                </button>
+                <button type="button" id="btn-dash-voice" class="hero-btn hero-btn-outline">
+                  <svg class="hb-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/><path d="M19 10v2a7 7 0 01-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                  <span>Voice Order</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- UNIFIED DIVIDED KPI STRIP -->
+          <div class="kpi-container">
+            <div class="kpi-cell">
+              <div class="kpi-top">
+                <svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v5c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 10v5c0 1.66 3.58 3 8 3s8-1.34 8-3v-5"/></svg>
+                <span class="kpi-label">Total billed</span>
+              </div>
+              <div class="kpi-val" id="kpi-total-billed">₹0.00</div>
+              <div class="kpi-sub" id="kpi-inv-count">0 invoices</div>
+            </div>
+
+            <div class="kpi-cell">
+              <div class="kpi-top">
+                <svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+                <span class="kpi-label">Open proforma</span>
+              </div>
+              <div class="kpi-val" id="kpi-pi-value">₹0.00</div>
+              <div class="kpi-sub" id="kpi-pi-count">0 proformas</div>
+            </div>
+
+            <div class="kpi-cell">
+              <div class="kpi-top">
+                <svg class="kpi-ico kpi-ico-crimson" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                <span class="kpi-label">Outstanding</span>
+              </div>
+              <div class="kpi-val text-crimson" id="kpi-due">₹0.00</div>
+              <div class="kpi-sub">Unpaid balance</div>
+            </div>
+
+            <div class="kpi-cell">
+              <div class="kpi-top">
+                <svg class="kpi-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>
+                <span class="kpi-label">Saved parties</span>
+              </div>
+              <div class="kpi-val" id="kpi-parties">0</div>
+              <div class="kpi-sub" id="kpi-custom-rates">0 custom rates</div>
+            </div>
+          </div>
+
+          <!-- RECENT DOCUMENTS CARD -->
+          <div class="dash-panel">
+            <div class="panel-head-editorial">
+              <h2 class="serif panel-serif-title">Recent documents</h2>
+              <button type="button" class="link-btn" id="btn-dash-view-all">View all ↗</button>
+            </div>
+            <div class="underline-tabs" role="tablist" aria-label="Filter recent documents">
+              <button type="button" class="utab active" data-dash-tab="ALL">All</button>
+              <button type="button" class="utab" data-dash-tab="INVOICE">Invoices</button>
+              <button type="button" class="utab" data-dash-tab="PI">Proformas</button>
+            </div>
+            <div id="dash-recent-list" class="recent-list"></div>
+          </div>
+        </section>
+
+        <!-- VIEW 1: CREATE / EDIT PI OR INVOICE -->
+        <section id="view-create" class="view-section">
+          <div class="create-page-header">
+            <div class="create-title-group">
+              <h1 id="create-page-title" class="serif create-heading">Create invoice</h1>
+              <span id="editing-status-badge" class="draft-pill">Draft</span>
+            </div>
+            <div class="create-header-actions">
+              <button type="submit" form="doc-form" id="btn-save-doc" class="btn btn-outline btn-header-action">
+                <svg class="act-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                <span>Save draft</span>
+              </button>
+              <button type="button" id="btn-print-a4" class="btn btn-crimson-solid btn-header-action">
+                <svg class="act-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 01-2-2v-5a2 2 0 012-2h16a2 2 0 012 2v5a2 2 0 01-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+                <span>Print / PDF</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="mobile-subtabs" role="tablist" aria-label="Editor or Preview">
+            <button type="button" class="subtab-btn active" data-mobile-pane="editor" role="tab" aria-selected="true">✍️ Form &amp; Voice</button>
+            <button type="button" class="subtab-btn" data-mobile-pane="preview" role="tab" aria-selected="false">👁️ Live Preview</button>
+          </div>
+
+          <div class="create-split">
+            <div id="create-editor-pane" class="editor-pane mobile-active">
+              <!-- CRIMSON HERO VOICE ORDER BAR -->
+              <div class="voice-hero-card">
+                <div class="voice-hero-art" aria-hidden="true"></div>
+                <div class="voice-hero-inner">
+                  <div class="voice-hero-top">
+                    <button type="button" id="btn-mic-record" class="btn-speak-pill">
+                      <svg class="mic-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z"/><path d="M19 10v2a7 7 0 01-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+                      <span id="btn-mic-label">Speak order</span>
+                      <span id="mic-timer" class="mic-timer" hidden>00:00</span>
+                    </button>
+                    <div class="voice-hero-meta">
+                      <span class="voice-wave-label">Voice order</span>
+                      <svg class="wave-bars" viewBox="0 0 36 16" fill="currentColor" aria-hidden="true">
+                        <rect x="2" y="6" width="2" height="4" rx="1"/><rect x="6" y="4" width="2" height="8" rx="1"/><rect x="10" y="1" width="2" height="14" rx="1"/><rect x="14" y="4" width="2" height="8" rx="1"/><rect x="18" y="2" width="2" height="12" rx="1"/><rect x="22" y="5" width="2" height="6" rx="1"/><rect x="26" y="3" width="2" height="10" rx="1"/><rect x="30" y="6" width="2" height="4" rx="1"/>
+                      </svg>
+                      <button type="button" id="btn-voice-demo" class="btn-try-demo">Try demo</button>
+                    </div>
+                  </div>
+                  <div class="voice-pill-box">
+                    <label for="voice-order-text" class="visually-hidden">Speak or paste order text</label>
+                    <textarea id="voice-order-text" rows="1" placeholder="Speak or paste an order..."></textarea>
+                    <button type="button" id="btn-ai-parse-text" class="btn-autofill-pill">✨ Auto-fill</button>
+                  </div>
+                  <div id="voice-feedback-box" class="voice-feedback" role="status" aria-live="polite" hidden></div>
+                </div>
+              </div>
+
+              <!-- UNIFIED FORM CARD -->
+              <form id="doc-form" class="unified-form-card" novalidate>
+                <!-- SECTION 1: DOCUMENT DETAILS -->
+                <div class="form-section">
+                  <div class="form-section-head">
+                    <h2 class="section-heading">Document details</h2>
+                    <div class="segmented" role="group" aria-label="Document Type">
+                      <button type="button" class="seg-btn" id="seg-pi" data-doctype="PI">Proforma (PI)</button>
+                      <button type="button" class="seg-btn active" id="seg-inv" data-doctype="INVOICE">Invoice</button>
+                    </div>
+                  </div>
+
+                  <div class="form-grid-3">
+                    <div class="field">
+                      <label for="f-doc-number">Doc No. *</label>
+                      <input type="text" id="f-doc-number" name="docNumber" required autocomplete="off" autocorrect="off" spellcheck="false" />
+                    </div>
+                    <div class="field">
+                      <label for="f-doc-date">Date *</label>
+                      <input type="date" id="f-doc-date" name="date" required />
+                    </div>
+                    <div class="field">
+                      <label for="f-po-number">PO #</label>
+                      <input type="text" id="f-po-number" name="poNumber" placeholder="Optional" autocomplete="off" />
+                    </div>
+                  </div>
+
+                  <div class="form-grid-2" id="pi-extra-meta" hidden style="margin-top:8px;">
+                    <div class="field" style="margin-bottom:0;">
+                      <label for="f-valid-until">PI Valid Until</label>
+                      <input type="date" id="f-valid-until" name="validUntil" />
+                    </div>
+                    <div class="pi-note-chip">Bank &amp; PI terms auto-attached</div>
+                  </div>
+                </div>
+
+                <!-- SECTION 2: CUSTOMER -->
+                <div class="form-section">
+                  <div class="form-section-head">
+                    <h2 class="section-heading">Customer</h2>
+                    <div class="customer-picker-wrap">
+                      <input type="search" id="f-customer-search" list="customers-datalist" class="compact-search" placeholder="Load saved party..." autocomplete="off" />
+                      <datalist id="customers-datalist"></datalist>
+                      <div id="customer-search-dropdown" class="search-dropdown" hidden></div>
+                    </div>
+                  </div>
+
+                  <div id="matched-customer-banner" class="info-banner" hidden></div>
+
+                  <div class="form-grid-3">
+                    <div class="field">
+                      <label for="bill-name">Party Name *</label>
+                      <input type="text" id="bill-name" name="billName" required placeholder="Client / Shop name" autocomplete="name" />
+                    </div>
+                    <div class="field">
+                      <label for="bill-phone">Phone</label>
+                      <input type="tel" id="bill-phone" name="billPhone" inputmode="tel" placeholder="10-digit mobile" autocomplete="tel" />
+                    </div>
+                    <div class="field">
+                      <label for="bill-citypin">City / Area</label>
+                      <input type="text" id="bill-citypin" name="billCityPin" placeholder="City / Pincode" />
+                    </div>
+                  </div>
+
+                  <details class="clean-disclosure">
+                    <summary>Address, GSTIN &amp; shipping details</summary>
+                    <div class="disclosure-body">
+                      <div class="form-grid-2">
+                        <div class="field"><label for="bill-company">Company / Firm</label><input type="text" id="bill-company" name="billCompany" autocomplete="organization" /></div>
+                        <div class="field"><label for="bill-gstin">GSTIN</label><input type="text" id="bill-gstin" name="billGstin" autocapitalize="characters" /></div>
+                      </div>
+                      <div class="form-grid-3">
+                        <div class="field"><label for="bill-addr1">Street / Complex</label><input type="text" id="bill-addr1" name="billAddr1" autocomplete="billing address-line1" /></div>
+                        <div class="field"><label for="bill-addr2">Landmark</label><input type="text" id="bill-addr2" name="billAddr2" autocomplete="billing address-line2" /></div>
+                        <div class="field"><label for="bill-country">Country</label><input type="text" id="bill-country" name="billCountry" value="India" autocomplete="billing country-name" /></div>
+                      </div>
+                      <div class="checkbox-row">
+                        <label class="check-inline"><input type="checkbox" id="f-include-shipping" checked /><span>Show Ship-to</span></label>
+                        <label class="check-inline"><input type="checkbox" id="f-same-as-billing" checked /><span>Ship-to same as Bill-to</span></label>
+                      </div>
+                      <div id="ship-to-fields" class="ship-subbox" hidden>
+                        <div class="form-grid-2">
+                          <div class="field"><label for="ship-name">Recipient Name</label><input type="text" id="ship-name" /></div>
+                          <div class="field"><label for="ship-phone">Shipping Phone</label><input type="tel" id="ship-phone" inputmode="tel" /></div>
+                          <div class="field"><label for="ship-addr1">Shipping Address</label><input type="text" id="ship-addr1" /></div>
+                          <div class="field"><label for="ship-citypin">City / Pin</label><input type="text" id="ship-citypin" /></div>
+                        </div>
+                        <div class="form-grid-2">
+                          <div class="field"><label for="ship-company">Company</label><input type="text" id="ship-company" /></div>
+                          <div class="field"><label for="ship-country">Country</label><input type="text" id="ship-country" value="India" /></div>
+                        </div>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+
+                <!-- SECTION 3: ORDER ITEMS -->
+                <div class="form-section">
+                  <div class="form-section-head">
+                    <h2 class="section-heading">Order items</h2>
+                    <button type="button" id="btn-add-custom-item" class="link-crimson-btn">+ Custom item</button>
+                  </div>
+                  <div class="product-adder">
+                    <label for="f-product-search" class="visually-hidden">Search and add product</label>
+                    <svg class="prod-search-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+                    <input type="search" id="f-product-search" placeholder="Search 1,762 spices (e.g. Achari Masala, Kashmiri Chilli)..." autocomplete="off" />
+                    <div id="product-search-results" class="search-dropdown" hidden></div>
+                  </div>
+                  <div id="line-items-container" class="line-items-list"></div>
+                </div>
+
+                <!-- SECTION 4: TOTALS, EXTRAS & QUICK SHARE -->
+                <div class="form-section form-section-last">
+                  <div class="form-grid-3">
+                    <div class="field"><label for="f-shipping-cost">Shipping (₹)</label><input type="number" step="0.01" min="0" id="f-shipping-cost" value="0" inputmode="decimal" /></div>
+                    <div class="field"><label for="f-order-discount">Discount (₹)</label><input type="number" step="0.01" min="0" id="f-order-discount" value="0" inputmode="decimal" /></div>
+                    <div class="field"><label for="f-total-paid">Paid / Advance (₹)</label><input type="number" step="0.01" min="0" id="f-total-paid" value="0" inputmode="decimal" /></div>
+                  </div>
+                  <details class="clean-disclosure">
+                    <summary>Tax, Refund, Transactions &amp; Note</summary>
+                    <div class="disclosure-body">
+                      <div class="form-grid-3">
+                        <div class="field">
+                          <label for="f-tax-mode">Tax Mode</label>
+                          <select id="f-tax-mode">
+                            <option value="none">No Extra Tax (₹ 0.00)</option>
+                            <option value="exclusive">Add Item GST %</option>
+                            <option value="manual">Manual Tax (₹)</option>
+                          </select>
+                        </div>
+                        <div class="field" id="manual-tax-wrap" hidden><label for="f-manual-tax">Manual Tax (₹)</label><input type="number" step="0.01" min="0" id="f-manual-tax" value="0" inputmode="decimal" /></div>
+                        <div class="field"><label for="f-order-discount-title">Discount Code</label><input type="text" id="f-order-discount-title" placeholder="e.g. ORDER5" /></div>
+                        <div class="field"><label for="f-total-refunded">Refunded (₹)</label><input type="number" step="0.01" min="0" id="f-total-refunded" value="0" inputmode="decimal" /></div>
+                      </div>
+                      <div class="checkbox-row">
+                        <label class="check-inline"><input type="checkbox" id="f-show-payment-lines" checked /><span>Show Paid / Outstanding lines</span></label>
+                      </div>
+                      <div class="tx-section">
+                        <div class="tx-header"><span>Transaction Details</span><button type="button" id="btn-add-tx" class="btn btn-ghost btn-sm">+ Add Row</button></div>
+                        <div id="tx-rows-container"></div>
+                      </div>
+                      <div class="field" style="margin-top:8px;"><label for="f-doc-note">Note</label><textarea id="f-doc-note" rows="2" placeholder="Optional note on bill"></textarea></div>
+                    </div>
+                  </details>
+
+                  <div class="form-quick-strip">
+                    <button type="button" id="btn-whatsapp-share" class="btn btn-wa btn-sm">💬 WhatsApp Customer</button>
+                    <button type="button" id="btn-whatsapp-owner" class="btn btn-outline btn-sm" title="Send copy to Owner +91 99300 99400">📲 Send to Owner (+91 99300 99400)</button>
+                    <button type="button" id="btn-convert-invoice" class="btn btn-accent btn-sm" hidden>→ Convert to Invoice</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+
+            <!-- RIGHT: LIVE DOCUMENT PREVIEW CARD -->
+            <div id="create-preview-pane" class="preview-pane">
+              <div class="preview-card">
+                <div class="preview-toolbar">
+                  <span class="preview-label">Live preview</span>
+                  <div class="preview-controls">
+                    <div class="zoom-group" role="group" aria-label="Preview Zoom">
+                      <button type="button" id="btn-zoom-out" class="zoom-btn" aria-label="Zoom out">−</button>
+                      <button type="button" id="btn-zoom-reset" class="zoom-readout" title="Reset zoom">100%</button>
+                      <button type="button" id="btn-zoom-in" class="zoom-btn" aria-label="Zoom in">+</button>
+                    </div>
+                    <button type="button" id="btn-expand-preview" class="btn-icon-sq" aria-label="Expand preview" title="Full Screen Preview">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div class="paper-wrap">
+                  <div id="live-doc-preview" class="paper-sheet"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: SAVED RECORDS -->
+        <section id="view-records" class="view-section">
+          <div class="section-header">
+            <div class="toolbar-filters" style="margin:0;flex:1;">
+              <search class="search-box"><input type="search" id="records-search" placeholder="Search Doc #, Party, Phone, Item..." /></search>
+              <div class="filter-chips">
+                <button type="button" class="chip active" data-rec-filter="ALL">All</button>
+                <button type="button" class="chip" data-rec-filter="INVOICE">Invoices</button>
+                <button type="button" class="chip" data-rec-filter="PI">PIs</button>
+              </div>
+            </div>
+            <button type="button" id="btn-export-records-xlsx" class="btn btn-outline btn-sm">📥 Excel</button>
+          </div>
+          <div class="table-wrapper" tabindex="0" role="region" aria-label="Saved Invoices and PIs">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Doc #</th><th>Type</th><th>Date</th><th>Customer</th><th>Items</th><th>Total</th><th>Balance</th><th>Status</th><th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="records-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- VIEW 3: CUSTOMERS & PARTY RATES -->
+        <section id="view-customers" class="view-section">
+          <div class="section-header">
+            <search class="search-box"><input type="search" id="customers-search" placeholder="Search customer name, phone, city..." /></search>
+            <button type="button" id="btn-new-customer" class="btn btn-crimson-solid btn-sm">+ Add Party</button>
+          </div>
+          <div class="table-wrapper" tabindex="0" role="region" aria-label="Customers directory">
+            <table class="data-table">
+              <thead>
+                <tr><th>Customer</th><th>Phone</th><th>City / Address</th><th>Party Rates</th><th>Actions</th></tr>
+              </thead>
+              <tbody id="customers-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- VIEW 4: PRODUCTS CATALOG -->
+        <section id="view-products" class="view-section">
+          <div class="section-header">
+            <div class="toolbar-filters" style="margin:0;flex:1;">
+              <search class="search-box"><input type="search" id="products-search" placeholder="Search 1,762 spices..." /></search>
+              <select id="products-category-filter" aria-label="Filter by category" style="max-width:220px;"><option value="ALL">All Categories</option></select>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="btn-bulk-import-products" class="btn btn-outline btn-sm">📤 Import Excel</button>
+              <input type="file" id="products-excel-input" accept=".xlsx,.xls,.csv" hidden />
+              <button type="button" id="btn-new-product" class="btn btn-crimson-solid btn-sm">+ Product</button>
+            </div>
+          </div>
+          <div class="table-wrapper" tabindex="0" role="region" aria-label="Products catalog">
+            <table class="data-table">
+              <thead>
+                <tr><th>Product Name</th><th>Category</th><th>Unit</th><th>Default Rate</th><th>GST %</th><th>Actions</th></tr>
+              </thead>
+              <tbody id="products-tbody"></tbody>
+            </table>
+          </div>
+          <div id="products-pagination-info" class="pagination-note"></div>
+        </section>
+      </main>
+    </div>
+
+    <!-- MOBILE BOTTOM NAV (4 clean items matching mockup) -->
+    <nav class="mobile-bottom-nav" aria-label="Mobile navigation">
+      <button type="button" class="mnav-btn active" data-view="dashboard">
+        <svg class="mnav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5v-6H9v6H4a1 1 0 01-1-1v-9.5z"/></svg>
+        <small>Home</small>
+      </button>
+      <button type="button" class="mnav-btn" data-view="records">
+        <svg class="mnav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+        <small>Records</small>
+      </button>
+      <button type="button" class="mnav-btn" data-view="customers">
+        <svg class="mnav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>
+        <small>Parties</small>
+      </button>
+      <button type="button" class="mnav-btn" data-view="products">
+        <svg class="mnav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+        <small>Catalog</small>
+      </button>
+    </nav>
+  </div>
+
+  <!-- MODALS -->
+  <dialog id="dialog-party-rates" closedby="any" aria-labelledby="party-rates-title">
+    <div class="dialog-head">
+      <h1 id="party-rates-title">Custom Party Rates</h1>
+      <button type="button" class="btn btn-ghost btn-sm" data-close-dialog="dialog-party-rates">✕</button>
+    </div>
+    <div class="dialog-body">
+      <p class="card-hint" id="party-rates-subtitle"></p>
+      <div class="rate-add-box">
+        <div class="field">
+          <label for="pr-product-search">Product</label>
+          <input type="search" id="pr-product-search" placeholder="Search product..." autocomplete="off" />
+          <div id="pr-product-results" class="search-dropdown" hidden></div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field"><label for="pr-custom-rate">Party Rate (₹)</label><input type="number" step="0.01" min="0" id="pr-custom-rate" inputmode="decimal" placeholder="e.g. 480" /></div>
+          <div class="field"><label>&nbsp;</label><button type="button" id="btn-save-party-rate" class="btn btn-crimson-solid">Save Rate</button></div>
+        </div>
+      </div>
+      <div class="table-wrapper" tabindex="0" style="margin-top: 12px; max-block-size: 280px;">
+        <table class="data-table">
+          <thead><tr><th>Product</th><th>Default</th><th>Party Rate</th><th>Action</th></tr></thead>
+          <tbody id="party-rates-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="dialog-customer" closedby="any" aria-labelledby="cust-dialog-title">
+    <div class="dialog-head"><h1 id="cust-dialog-title">Customer Details</h1><button type="button" class="btn btn-ghost btn-sm" data-close-dialog="dialog-customer">✕</button></div>
+    <form id="customer-modal-form" class="dialog-body">
+      <input type="hidden" id="cm-id" />
+      <div class="form-grid-2">
+        <div class="field"><label for="cm-name">Name *</label><input type="text" id="cm-name" required /></div>
+        <div class="field"><label for="cm-company">Company</label><input type="text" id="cm-company" /></div>
+        <div class="field"><label for="cm-phone">Phone</label><input type="tel" id="cm-phone" inputmode="tel" /></div>
+        <div class="field"><label for="cm-gstin">GSTIN</label><input type="text" id="cm-gstin" /></div>
+      </div>
+      <div class="field"><label for="cm-addr1">Address Line 1</label><input type="text" id="cm-addr1" /></div>
+      <div class="form-grid-2">
+        <div class="field"><label for="cm-citypin">City / State / Pincode</label><input type="text" id="cm-citypin" /></div>
+        <div class="field"><label for="cm-country">Country</label><input type="text" id="cm-country" value="India" /></div>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" class="btn btn-outline" data-close-dialog="dialog-customer">Cancel</button>
+        <button type="submit" class="btn btn-crimson-solid">Save Customer</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dialog-product" closedby="any" aria-labelledby="prod-dialog-title">
+    <div class="dialog-head"><h1 id="prod-dialog-title">Product Details</h1><button type="button" class="btn btn-ghost btn-sm" data-close-dialog="dialog-product">✕</button></div>
+    <form id="product-modal-form" class="dialog-body">
+      <input type="hidden" id="pm-id" />
+      <div class="field"><label for="pm-name">Product Name *</label><input type="text" id="pm-name" required /></div>
+      <div class="form-grid-2">
+        <div class="field"><label for="pm-category">Category</label><input type="text" id="pm-category" value="Blended Spices" /></div>
+        <div class="field"><label for="pm-unit">Unit</label><input type="text" id="pm-unit" value="kg" /></div>
+        <div class="field"><label for="pm-rate">Default Rate (₹) *</label><input type="number" step="0.01" min="0" id="pm-rate" required inputmode="decimal" /></div>
+        <div class="field"><label for="pm-gst">GST %</label><input type="number" step="0.1" min="0" id="pm-gst" value="5" inputmode="decimal" /></div>
+      </div>
+      <div class="dialog-foot">
+        <button type="button" class="btn btn-outline" data-close-dialog="dialog-product">Cancel</button>
+        <button type="submit" class="btn btn-crimson-solid">Save Product</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dialog-settings" closedby="any" aria-labelledby="settings-dialog-title">
+    <div class="dialog-head"><h1 id="settings-dialog-title">Settings, Firebase Sync &amp; Backups</h1><button type="button" class="btn btn-ghost btn-sm" data-close-dialog="dialog-settings">✕</button></div>
+    <div class="dialog-body">
+      <div class="settings-section">
+        <h2>Company &amp; PI Bank Details</h2>
+        <div class="form-grid-2">
+          <div class="field"><label for="set-shop-name">Brand Name</label><input type="text" id="set-shop-name" /></div>
+          <div class="field"><label for="set-legal-name">Legal Name</label><input type="text" id="set-legal-name" /></div>
+          <div class="field"><label for="set-phone">Phone</label><input type="tel" id="set-phone" /></div>
+          <div class="field"><label for="set-email">Email</label><input type="email" id="set-email" /></div>
+          <div class="field"><label for="set-addr1">Address Line 1</label><input type="text" id="set-addr1" /></div>
+          <div class="field"><label for="set-addr2">Address Line 2</label><input type="text" id="set-addr2" /></div>
+          <div class="field"><label for="set-citypin">City / Pin / State</label><input type="text" id="set-citypin" /></div>
+          <div class="field"><label for="set-gstin">GSTIN</label><input type="text" id="set-gstin" /></div>
+          <div class="field"><label for="set-bank-name">Bank Name (PI)</label><input type="text" id="set-bank-name" /></div>
+          <div class="field"><label for="set-bank-ac">Account No (PI)</label><input type="text" id="set-bank-ac" /></div>
+          <div class="field"><label for="set-bank-ifsc">IFSC (PI)</label><input type="text" id="set-bank-ifsc" /></div>
+          <div class="field"><label for="set-upi">UPI ID (PI)</label><input type="text" id="set-upi" /></div>
+        </div>
+        <div class="field"><label for="set-pi-terms">PI Terms</label><textarea id="set-pi-terms" rows="2"></textarea></div>
+        <button type="button" id="btn-save-company-settings" class="btn btn-crimson-solid btn-sm">Save Company Details</button>
+      </div>
+      <hr class="dialog-sep" />
+      <div class="settings-section">
+        <h2>Firebase Cloud Sync (Paste Config JSON)</h2>
+        <div class="field"><label for="set-firebase-json">Firebase Config JSON</label><textarea id="set-firebase-json" rows="3" placeholder='{"apiKey":"...","authDomain":"...","projectId":"..."}'></textarea></div>
+        <div class="btn-row">
+          <button type="button" id="btn-connect-firebase" class="btn btn-dark btn-sm">Connect &amp; Sync</button>
+          <button type="button" id="btn-clear-firebase" class="btn btn-outline btn-sm">Disconnect</button>
+        </div>
+      </div>
+      <hr class="dialog-sep" />
+      <div class="settings-section">
+        <h2>Gemini API Keys</h2>
+        <div class="field"><label for="set-gemini-keys">Custom Keys (One per line)</label><textarea id="set-gemini-keys" rows="2" placeholder="AIzaSy..."></textarea></div>
+        <button type="button" id="btn-save-gemini-keys" class="btn btn-outline btn-sm">Save AI Keys</button>
+      </div>
+      <hr class="dialog-sep" />
+      <div class="settings-section">
+        <h2>Backup &amp; Restore</h2>
+        <div class="btn-row">
+          <button type="button" id="btn-download-backup" class="btn btn-crimson-solid btn-sm">⬇️ Download JSON</button>
+          <button type="button" id="btn-trigger-restore" class="btn btn-outline btn-sm">⬆️ Restore JSON</button>
+          <input type="file" id="restore-backup-input" accept=".json" hidden />
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="dialog-preview-full" class="dialog-wide" closedby="any" aria-labelledby="full-preview-title">
+    <div class="dialog-head">
+      <h1 id="full-preview-title">Document Preview</h1>
+      <div class="btn-row">
+        <button type="button" id="btn-full-print" class="btn btn-crimson-solid btn-sm">🖨️ Print / PDF</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-close-dialog="dialog-preview-full">✕</button>
+      </div>
+    </div>
+    <div class="dialog-body paper-wrap" style="max-block-size: calc(90dvh - 60px);">
+      <div id="full-doc-preview" class="paper-sheet"></div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="js/app.js?v=3.2.0"></script>
+</body>
+</html>

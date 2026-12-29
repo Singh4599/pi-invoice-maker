@@ -46,7 +46,7 @@ module.exports = async function handler(req, res) {
     : [model || 'gemini-3-flash-preview'];
 
   const startTime = Date.now();
-  const BUDGET_MS = 8500;
+  const BUDGET_MS = 9300;
   let lastStatus = 502;
   let lastError = 'Voice service busy';
 
@@ -54,8 +54,14 @@ module.exports = async function handler(req, res) {
     if (Date.now() - startTime > BUDGET_MS) break;
 
     const generationConfig = { temperature: 0.1 };
-    if (useJsonMime && !String(m).startsWith('gemma')) {
+    const mStr = String(m);
+    if (useJsonMime && !mStr.startsWith('gemma')) {
       generationConfig.responseMimeType = 'application/json';
+    }
+    if (mStr.startsWith('gemini-2.5')) {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    } else if (mStr.startsWith('gemini-3')) {
+      generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
     }
 
     const activePool = allKeys.filter(k => !deadKeys.has(k));
@@ -66,7 +72,7 @@ module.exports = async function handler(req, res) {
       const apiKey = activePool[(keyCursor + i) % activePool.length];
       keyCursor = (keyCursor + 1) % activePool.length;
 
-      const remainingMs = Math.max(2500, Math.min(5200, BUDGET_MS - (Date.now() - startTime)));
+      const remainingMs = Math.max(3500, Math.min(8200, BUDGET_MS - (Date.now() - startTime)));
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
       try {

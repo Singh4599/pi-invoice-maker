@@ -290,8 +290,14 @@ export class VoiceRecorder {
     this.mimeType = VoiceRecorder.getSupportedMimeType();
     this.chunks = [];
 
-    const options = this.mimeType ? { mimeType: this.mimeType } : undefined;
-    this.mediaRecorder = new MediaRecorder(this.stream, options);
+    const options = this.mimeType
+      ? { mimeType: this.mimeType, audioBitsPerSecond: 24000 }
+      : { audioBitsPerSecond: 24000 };
+    try {
+      this.mediaRecorder = new MediaRecorder(this.stream, options);
+    } catch {
+      this.mediaRecorder = new MediaRecorder(this.stream, this.mimeType ? { mimeType: this.mimeType } : undefined);
+    }
     this.mimeType = this.mediaRecorder.mimeType || this.mimeType || 'audio/webm';
 
     this.mediaRecorder.ondataavailable = (e) => {
@@ -545,7 +551,7 @@ export function parseOrderLocally(rawText, products, customers, currentDoc = nul
   };
 }
 
-async function callGeminiServerProxy({ models, parts, useJsonMime = true, timeoutMs = 13000 }) {
+async function callGeminiServerProxy({ models, parts, useJsonMime = true, timeoutMs = 22000 }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let resp;
@@ -591,11 +597,16 @@ export async function checkCloudAiAvailability() {
 }
 
 // ── GEMINI ROTATING MULTI-KEY / MULTI-MODEL PARSER ────────────────────────────
-async function callGeminiEndpoint({ model, apiKey, parts, useJsonMime = true, timeoutMs = 12000 }) {
+async function callGeminiEndpoint({ model, apiKey, parts, useJsonMime = true, timeoutMs = 15000 }) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const generationConfig = { temperature: 0.1 };
   if (useJsonMime && !model.startsWith('gemma')) {
     generationConfig.responseMimeType = 'application/json';
+  }
+  if (model.startsWith('gemini-2.5')) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  } else if (model.startsWith('gemini-3')) {
+    generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
   }
 
   const controller = new AbortController();
@@ -781,7 +792,21 @@ OUTPUT STRICT VALID JSON ONLY (no markdown):
     throw err;
   }
 
-  throw new Error('Could not hear clear voice. Speak closer to mic or type order below.');
+  const st = lastError?.status;
+  const msg = String(lastError?.message || '');
+  if (st === 413) {
+    throw new Error('Recording too large — please keep voice order under 25 seconds.');
+  }
+  if (lastError?.name === 'AbortError' || st === 504 || /timeout|aborted/i.test(msg)) {
+    throw new Error('Voice request timed out on slow connection — please retry or speak in 2 shorter clips.');
+  }
+  if (st === 429 || st === 503) {
+    throw new Error('Voice service temporarily busy — please tap Speak order again in a second.');
+  }
+  if (/failed to fetch|network/i.test(msg)) {
+    throw new Error('Network error — check internet connection and retry.');
+  }
+  throw new Error('Could not process voice clip — please try again closer to mic.');
 }
 
 function enrichParsedResult(parsed, products, customers, sourceTag, currentDoc = null) {

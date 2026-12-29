@@ -35,7 +35,7 @@ import {
   findMatchingProducts,
   matchCustomerFromList,
   checkCloudAiAvailability
-} from './voice-ai.js?v=1.3.0';
+} from './voice-ai.js?v=1.4.0';
 import { getCustomGeminiKeys, saveCustomGeminiKeys, getKeyPoolInfo } from './keys.js';
 import { onCloudStatusChange, getActiveFirebaseConfig, saveFirebaseConfigToStorage } from './firebase-config.js';
 

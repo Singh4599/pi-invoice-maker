@@ -31,11 +31,13 @@ import {
 } from './template-renderer.js';
 import {
   VoiceRecorder,
+  isSpeechRecognitionSupported,
+  createSpeechRecognition,
   parseOrderWithAI,
   findMatchingProducts,
   matchCustomerFromList,
   checkCloudAiAvailability
-} from './voice-ai.js?v=1.1.0';
+} from './voice-ai.js?v=1.2.0';
 import { getCustomGeminiKeys, saveCustomGeminiKeys, getKeyPoolInfo } from './keys.js';
 import { onCloudStatusChange, getActiveFirebaseConfig, saveFirebaseConfigToStorage } from './firebase-config.js';
 
@@ -62,6 +64,8 @@ let recorder = null;
 let isRecordingMic = false;
 let recTimerInterval = null;
 let recSeconds = 0;
+let silentSpeechBackupRec = null;
+let silentBackupTranscript = '';
 
 const OWNER_WHATSAPP_NUMBER = '919930099400';
 
@@ -793,16 +797,15 @@ function applyParsedOrderToForm(parsed, fromAudio = false) {
   }
 
   const ambCount = currentDoc.items.filter(i => i.ambiguous).length;
-  const sourceLabel = parsed.source === 'local_fallback' ? 'Offline Smart Parser' : `AI (${parsed.source})`;
-  const modeNote = isReplace ? '' : ' (Updated current form)';
+  const modeNote = isReplace ? '' : 'Updated current form — ';
   if (ambCount > 0) {
     showVoiceFeedback(
-      `<strong>${escapeHtml(sourceLabel)}${modeNote}:</strong> ${currentDoc.items.length} item(s). ⚠️ ${ambCount} item(s) highlighted in yellow — please confirm the dropdown match before saving.`,
+      `<strong>${escapeHtml(modeNote)}${currentDoc.items.length} item(s) filled.</strong> ⚠️ Please confirm ${ambCount} yellow dropdown item(s) before saving.`,
       'warn'
     );
   } else {
     showVoiceFeedback(
-      `<strong>✅ ${escapeHtml(sourceLabel)}${modeNote}:</strong> Ready ${currentDoc.docType} with ${currentDoc.items.length} item(s). Review live preview &amp; Save/Print!`,
+      `<strong>✅ ${escapeHtml(modeNote)}Ready ${currentDoc.docType} with ${currentDoc.items.length} item(s).</strong> Review live preview &amp; Save/Print!`,
       'ok'
     );
   }
@@ -819,6 +822,19 @@ async function handleMicButtonClick() {
       await recorder.start();
       isRecordingMic = true;
       recSeconds = 0;
+      silentBackupTranscript = '';
+      if (isSpeechRecognitionSupported()) {
+        try {
+          silentSpeechBackupRec = createSpeechRecognition({
+            onResult: ({ full }) => { if (full) silentBackupTranscript = full; },
+            onError: () => {},
+            onEnd: () => {}
+          });
+          silentSpeechBackupRec?.start();
+        } catch {
+          silentSpeechBackupRec = null;
+        }
+      }
       btn.classList.add('recording');
       lbl.textContent = 'Stop & Auto-Fill';
       timer.hidden = false;
@@ -832,14 +848,16 @@ async function handleMicButtonClick() {
       }, 1000);
     } catch (err) {
       showToast(err.message || 'Microphone access blocked', 'error');
-      showVoiceFeedback(`⚠️ ${escapeHtml(err.message || 'Could not access microphone.')} You can still type or use your phone keyboard mic in the box below.`, 'warn');
+      showVoiceFeedback(`⚠️ ${escapeHtml(err.message || 'Could not access microphone.')} You can still type the order above.`, 'warn');
     }
   } else {
     clearInterval(recTimerInterval);
     isRecordingMic = false;
+    try { silentSpeechBackupRec?.stop(); } catch {}
+    silentSpeechBackupRec = null;
     btn.classList.remove('recording');
     btn.disabled = true;
-    lbl.textContent = 'AI Processing Voice...';
+    lbl.textContent = 'Processing Voice...';
     timer.hidden = true;
     try {
       const audio = await recorder.stop();
@@ -847,6 +865,7 @@ async function handleMicButtonClick() {
       const parsed = await parseOrderWithAI({
         audioBase64: audio.base64,
         audioMime: audio.mimeType,
+        backupTranscript: silentBackupTranscript,
         products,
         customers,
         currentDoc
@@ -1671,11 +1690,6 @@ function wireEvents() {
   // Voice Controls
   document.getElementById('btn-mic-record')?.addEventListener('click', handleMicButtonClick);
   document.getElementById('btn-ai-parse-text')?.addEventListener('click', handleTextParseClick);
-  document.getElementById('btn-voice-demo')?.addEventListener('click', () => {
-    const box = document.getElementById('voice-order-text');
-    box.value = 'Ramesh Traders, Jaipur, 9876543210 ke liye PI bana do — Achari Masala 10 kg, Chilli Powder Kashmiri 5 kg 290 ke rate se, shipping 250';
-    handleTextParseClick();
-  });
 
   // Save, Print, WhatsApp, Convert
   document.getElementById('doc-form')?.addEventListener('submit', async (e) => {

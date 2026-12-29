@@ -8,17 +8,22 @@
 import { getActiveKey, rotateToNextKey, getAllGeminiKeys } from './keys.js';
 
 const AUDIO_MODELS = [
+  'gemini-3-flash-preview',
   'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash'
+  'gemini-3.1-flash-lite-preview'
 ];
 
 const TEXT_MODELS = [
+  'gemini-3-flash-preview',
   'gemini-2.5-flash',
-  'gemini-3.1-flash-lite-preview',
-  'gemini-3.5-flash-lite-preview',
-  'gemma-4-31b-it'
+  'gemini-3.1-flash-lite-preview'
 ];
+
+function cleanMimeType(raw) {
+  const base = String(raw || 'audio/webm').split(';')[0].trim().toLowerCase();
+  if (!base || !base.startsWith('audio/')) return 'audio/webm';
+  return base;
+}
 
 const HINGLISH_SYNONYMS = {
   haldi: 'turmeric',
@@ -202,7 +207,20 @@ export function findMatchingProducts(query, products, limit = 8) {
 }
 
 function getCompactCatalogListForAudio(products) {
-  return products.map(p => `${p.id}|${p.name.replace(' (No Onion No Garlic)', ' (Jain)')}`).join('\n');
+  // Keep payload compact (~180 distinct core spice names) for sub-2s Vercel execution;
+  // full 1,762-SKU phonetic/fuzzy matcher runs locally after AI returns spokenName.
+  const seen = new Set();
+  const sample = [];
+  for (const p of products) {
+    const clean = p.name.replace(' (No Onion No Garlic)', ' (Jain)').trim();
+    const key = clean.split('|')[0].split('-')[0].trim().toLowerCase().slice(0, 26);
+    if (!seen.has(key)) {
+      seen.add(key);
+      sample.push(`${p.id}|${clean}`);
+      if (sample.length >= 180) break;
+    }
+  }
+  return sample.join('\n');
 }
 
 function getRelevantCatalogContext(transcriptOrText, products) {
@@ -285,9 +303,10 @@ export class VoiceRecorder {
       this.mediaRecorder.onstop = async () => {
         try {
           const blob = new Blob(this.chunks, { type: this.mimeType || 'audio/webm' });
+          const cleanMime = cleanMimeType(blob.type || this.mimeType);
           const base64 = await blobToBase64(blob);
           this.cleanup();
-          resolve({ base64, mimeType: blob.type || this.mimeType || 'audio/webm', size: blob.size });
+          resolve({ base64, mimeType: cleanMime, size: blob.size });
         } catch (err) {
           this.cleanup();
           reject(err);
@@ -499,7 +518,7 @@ export function parseOrderLocally(rawText, products, customers, currentDoc = nul
   };
 }
 
-async function callGeminiServerProxy({ model, parts, useJsonMime = true, timeoutMs = 15000 }) {
+async function callGeminiServerProxy({ models, parts, useJsonMime = true, timeoutMs = 13000 }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let resp;
@@ -508,7 +527,7 @@ async function callGeminiServerProxy({ model, parts, useJsonMime = true, timeout
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
-      body: JSON.stringify({ model, parts, useJsonMime })
+      body: JSON.stringify({ models, parts, useJsonMime })
     });
   } finally {
     clearTimeout(timer);
@@ -603,10 +622,11 @@ function summarizeCurrentDoc(currentDoc) {
   });
 }
 
-export async function parseOrderWithAI({ audioBase64 = null, audioMime = 'audio/webm', transcriptText = '', products = [], customers = [], currentDoc = null }) {
+export async function parseOrderWithAI({ audioBase64 = null, audioMime = 'audio/webm', transcriptText = '', backupTranscript = '', products = [], customers = [], currentDoc = null }) {
+  const effectiveText = String(transcriptText || '').trim();
   const catalogContext = audioBase64
     ? getCompactCatalogListForAudio(products)
-    : getRelevantCatalogContext(transcriptText, products);
+    : getRelevantCatalogContext(effectiveText, products);
 
   const customerContext = customers.slice(0, 50).map(c => `${c.id}|${c.name}|${c.phone || ''}|${c.cityStatePin || ''}`).join('\n');
   const currentSummary = summarizeCurrentDoc(currentDoc);
@@ -671,14 +691,14 @@ OUTPUT STRICT VALID JSON ONLY (no markdown):
 
   const parts = [{ text: instructionPrompt }];
   if (audioBase64) {
-    parts.push({ inline_data: { mime_type: audioMime || 'audio/webm', data: audioBase64 } });
+    parts.push({ inline_data: { mime_type: cleanMimeType(audioMime), data: audioBase64 } });
   } else {
-    parts.push({ text: `USER ORDER INPUT:\n${transcriptText}` });
+    parts.push({ text: `USER ORDER INPUT:\n${effectiveText}` });
   }
 
   const modelsToTry = audioBase64 ? AUDIO_MODELS : TEXT_MODELS;
   const allLocalKeys = getAllGeminiKeys();
-  const maxKeysPerModel = Math.min(2, allLocalKeys.length);
+  const maxKeysPerModel = Math.min(3, allLocalKeys.length);
   let lastError = null;
   let proxyMissingKeys = false;
 
@@ -689,9 +709,9 @@ OUTPUT STRICT VALID JSON ONLY (no markdown):
         const apiKey = getActiveKey();
         if (!apiKey) break;
         try {
-          const parsed = await callGeminiEndpoint({ model, apiKey, parts, useJsonMime: true });
+          const parsed = await callGeminiEndpoint({ model, apiKey, parts, useJsonMime: true, timeoutMs: 8500 });
           rotateToNextKey();
-          return enrichParsedResult(parsed, products, customers, `ai:${model}`, currentDoc);
+          return enrichParsedResult(parsed, products, customers, 'ai', currentDoc);
         } catch (err) {
           lastError = err;
           rotateToNextKey();
@@ -701,33 +721,39 @@ OUTPUT STRICT VALID JSON ONLY (no markdown):
     }
   }
 
-  // 2) Fallback to Vercel /api/gemini serverless proxy (reads GEMINI_KEYS env var)
-  for (const model of modelsToTry) {
-    try {
-      const parsed = await callGeminiServerProxy({ model, parts, useJsonMime: true });
-      return enrichParsedResult(parsed, products, customers, `cloud:${model}`, currentDoc);
-    } catch (err) {
-      lastError = err;
-      if (err.status === 404 || err.status === 405 || err.code === 'NO_SERVER_KEYS') {
-        proxyMissingKeys = true;
-        break;
-      }
+  // 2) Call Vercel /api/gemini fast multi-model + multi-key proxy (one fast hop!)
+  try {
+    const parsed = await callGeminiServerProxy({ models: modelsToTry, parts, useJsonMime: true });
+    return enrichParsedResult(parsed, products, customers, 'ai', currentDoc);
+  } catch (err) {
+    lastError = err;
+    if (err.status === 404 || err.status === 405 || err.code === 'NO_SERVER_KEYS') {
+      proxyMissingKeys = true;
     }
   }
 
-  if (transcriptText && transcriptText.trim().length >= 3) {
-    const localRes = parseOrderLocally(transcriptText, products, customers, currentDoc);
-    localRes.fallbackReason = lastError?.message || 'AI quota limit reached';
+  // 3) Seamless text / local fallback (also rescues audio clicks via silent live SpeechRecognition transcript!)
+  const rescueText = effectiveText || String(backupTranscript || '').trim();
+  if (rescueText.length >= 3) {
+    // If audio failed but silent speech transcript succeeded, try Text AI once before deterministic local parser
+    if (audioBase64 && !proxyMissingKeys) {
+      try {
+        const textParts = [{ text: instructionPrompt.replace('id|name', 'id|name|defaultRate') }, { text: `USER ORDER INPUT:\n${rescueText}` }];
+        const parsed = await callGeminiServerProxy({ models: TEXT_MODELS, parts: textParts, useJsonMime: true });
+        return enrichParsedResult(parsed, products, customers, 'ai', currentDoc);
+      } catch {}
+    }
+    const localRes = parseOrderLocally(rescueText, products, customers, currentDoc);
     return localRes;
   }
 
   if (!allLocalKeys.length && proxyMissingKeys) {
-    const err = new Error('No Gemini API key set. Settings -> Gemini API Keys me key paste karo (ya Vercel me GEMINI_KEYS set karo).');
+    const err = new Error('No Gemini API key set. Settings -> Gemini API Keys me key paste karo.');
     err.code = 'NO_AI_KEY';
     throw err;
   }
 
-  throw lastError || new Error('Voice AI failed across all rotating keys.');
+  throw new Error('Could not hear clear voice. Speak closer to mic or type order below.');
 }
 
 function enrichParsedResult(parsed, products, customers, sourceTag, currentDoc = null) {

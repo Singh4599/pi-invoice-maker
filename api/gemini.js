@@ -1,5 +1,8 @@
-// Vercel Serverless Function — Rotating Gemini Proxy
-// Set GEMINI_KEYS (comma or newline separated) or GEMINI_API_KEY in Vercel -> Project Settings -> Environment Variables.
+// Vercel Serverless Function — Fast Rotating Multi-Key + Multi-Model Gemini Proxy
+// Reads GEMINI_KEYS (comma/newline separated) or GEMINI_API_KEY from Vercel Environment Variables.
+
+const deadKeys = new Set();
+let keyCursor = 0;
 
 function getServerKeys() {
   const combined = [
@@ -15,64 +18,89 @@ function getServerKeys() {
 }
 
 module.exports = async function handler(req, res) {
-  const keys = getServerKeys();
+  const allKeys = getServerKeys();
+  const liveKeys = allKeys.filter(k => !deadKeys.has(k));
 
   if (req.method === 'GET') {
-    return res.status(200).json({ configured: keys.length > 0, count: keys.length });
+    return res.status(200).json({ configured: liveKeys.length > 0, count: liveKeys.length });
   }
 
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  if (!keys.length) {
+  if (!liveKeys.length) {
     return res.status(503).json({
       code: 'NO_SERVER_KEYS',
-      error: 'No GEMINI_KEYS environment variable configured on Vercel.'
+      error: 'No valid Gemini API keys configured on server.'
     });
   }
 
-  const { model = 'gemini-2.5-flash', parts, useJsonMime = true } = req.body || {};
+  const { model, models, parts, useJsonMime = true } = req.body || {};
   if (!Array.isArray(parts) || !parts.length) {
     return res.status(400).json({ error: 'Missing parts payload' });
   }
 
-  const generationConfig = { temperature: 0.1 };
-  if (useJsonMime && !String(model).startsWith('gemma')) {
-    generationConfig.responseMimeType = 'application/json';
-  }
+  const modelList = Array.isArray(models) && models.length
+    ? models
+    : [model || 'gemini-3-flash-preview'];
 
+  const startTime = Date.now();
+  const BUDGET_MS = 8500;
   let lastStatus = 502;
-  let lastError = 'All server Gemini keys failed';
+  let lastError = 'Voice service busy';
 
-  for (const apiKey of keys) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    try {
-      const upstream = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contents: [{ parts }], generationConfig })
-      });
+  for (const m of modelList) {
+    if (Date.now() - startTime > BUDGET_MS) break;
 
-      if (!upstream.ok) {
-        lastStatus = upstream.status;
-        lastError = (await upstream.text().catch(() => '')).slice(0, 180) || `HTTP ${upstream.status}`;
-        if (upstream.status === 404 || upstream.status === 400) break;
-        continue;
+    const generationConfig = { temperature: 0.1 };
+    if (useJsonMime && !String(m).startsWith('gemma')) {
+      generationConfig.responseMimeType = 'application/json';
+    }
+
+    const activePool = allKeys.filter(k => !deadKeys.has(k));
+    const maxAttempts = Math.min(3, activePool.length);
+
+    for (let i = 0; i < maxAttempts; i++) {
+      if (Date.now() - startTime > BUDGET_MS) break;
+      const apiKey = activePool[(keyCursor + i) % activePool.length];
+      keyCursor = (keyCursor + 1) % activePool.length;
+
+      const remainingMs = Math.max(2500, Math.min(5200, BUDGET_MS - (Date.now() - startTime)));
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+      try {
+        const upstream = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(remainingMs),
+          body: JSON.stringify({ contents: [{ parts }], generationConfig })
+        });
+
+        if (!upstream.ok) {
+          lastStatus = upstream.status;
+          lastError = (await upstream.text().catch(() => '')).slice(0, 180) || `HTTP ${upstream.status}`;
+          if (upstream.status === 401 || upstream.status === 403) {
+            deadKeys.add(apiKey);
+            continue;
+          }
+          if (upstream.status === 404 || upstream.status === 400) break;
+          continue;
+        }
+
+        const data = await upstream.json();
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        if (!text) {
+          lastStatus = 502;
+          lastError = 'Empty AI response';
+          continue;
+        }
+        return res.status(200).json({ text });
+      } catch (err) {
+        lastError = err?.message || 'Upstream timeout';
       }
-
-      const data = await upstream.json();
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-      if (!text) {
-        lastStatus = 502;
-        lastError = 'Empty response from AI';
-        continue;
-      }
-      return res.status(200).json({ text });
-    } catch (err) {
-      lastError = err?.message || 'Network failure';
     }
   }
 
-  return res.status(lastStatus).json({ error: `AI API (${lastStatus}): ${lastError}` });
-}
+  return res.status(lastStatus).json({ error: lastError });
+};

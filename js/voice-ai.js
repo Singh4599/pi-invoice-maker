@@ -278,15 +278,29 @@ export class VoiceRecorder {
 
   async start() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error('Microphone recording is not supported on this browser. Please type the order below.');
+      throw new Error('Microphone is unavailable on this browser. Please type the order below.');
     }
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true
+        }
+      });
+    } catch (err) {
+      const name = err?.name || '';
+      const msg = String(err?.message || '');
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || /denied|permission/i.test(msg)) {
+        const permErr = new Error('Microphone access blocked or busy on a phone call. End active call or allow Microphone in browser Site Settings (🔒 icon).');
+        permErr.code = 'MIC_DENIED';
+        throw permErr;
       }
-    });
+      if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        throw new Error('No microphone detected on this device. Please type the order below.');
+      }
+      throw new Error('Could not open microphone. If you are on a call, end it first or type below.');
+    }
     this.mimeType = VoiceRecorder.getSupportedMimeType();
     this.chunks = [];
 
@@ -329,9 +343,10 @@ export class VoiceRecorder {
         try {
           const blob = new Blob(this.chunks, { type: this.mimeType || 'audio/webm' });
           const cleanMime = cleanMimeType(blob.type || this.mimeType);
+          const isSilent = await detectSilentAudioBlob(blob);
           const base64 = await blobToBase64(blob);
           this.cleanup();
-          resolve({ base64, mimeType: cleanMime, size: blob.size });
+          resolve({ base64, mimeType: cleanMime, size: blob.size, isSilent });
         } catch (err) {
           this.cleanup();
           reject(err);
@@ -377,6 +392,34 @@ function blobToBase64(blob) {
     reader.onerror = reject;
     reader.readAsDataURL(blob);
   });
+}
+
+async function detectSilentAudioBlob(blob) {
+  try {
+    if (!blob || blob.size < 250) return true;
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return false;
+    const ctx = new Ctx();
+    try {
+      const buf = await blob.arrayBuffer();
+      const audioBuf = await Promise.race([
+        ctx.decodeAudioData(buf),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('decode timeout')), 1200))
+      ]);
+      const data = audioBuf.getChannelData(0);
+      let peak = 0;
+      const step = Math.max(1, Math.floor(data.length / 4000));
+      for (let i = 0; i < data.length; i += step) {
+        const v = Math.abs(data[i]);
+        if (v > peak) peak = v;
+      }
+      return peak < 0.005;
+    } finally {
+      ctx.close().catch(() => {});
+    }
+  } catch {
+    return false;
+  }
 }
 
 // ── BROWSER LIVE SPEECH RECOGNITION ────────────────────────────────────────────
@@ -680,28 +723,27 @@ ${customerContext || '(none saved yet)'}
 365 SPICERY PRODUCT CATALOG (${audioBase64 ? 'id|name' : 'id|name|defaultRate'}):
 ${catalogContext}
 
-CRITICAL UNDERSTANDING RULES:
-0. **CAPTURE FROM START:** Listen from the VERY FIRST millisecond of the audio (users often say the doc type, party name, or first item right at the beginning). Never omit opening words from \`transcript\`.
-1. **INTENT ("replace" vs "update"):**
-   - Use \`"intent": "replace"\` when the user describes a NEW customer/order (e.g. "Sonal seher mujhe 5 kilo achari masala...", "Dhruv ke liye PI bana do..."). Old fields from CURRENT SCREEN FORM STATE must NOT carry over!
-   - Use \`"intent": "update"\` ONLY when the user is editing/adding to the CURRENT SCREEN FORM STATE (e.g. "number 25 nahi 24 hai", "Kashmiri chilli ko 7 kilo kar de", "isme 2 kilo Jeera aur add kar de", "shipping 200 kar de", "isko PI bana de").
-2. **SELF-CORRECTIONS MID-SENTENCE (MANDATORY):**
+CRITICAL UNDERSTANDING RULES (NEVER INVENT DATA):
+0. **SILENCE / NO SPEECH CHECK (STRICT):** If the audio has only silence, static, background noise, or no clearly spoken order words, you MUST return \`{"noSpeech": true, "transcript": "", "items": [], "customer": {"name": "", "phone": ""}}\`. NEVER invent, hallucinate, or borrow any placeholder customer name, phone number, or item!
+1. **CAPTURE FROM START:** Listen from the VERY FIRST millisecond of the audio (users often say the doc type, party name, or first item right at the beginning). Include every spoken word verbatim in \`transcript\`.
+2. **INTENT ("replace" vs "update"):**
+   - Use \`"intent": "replace"\` when the user describes a NEW customer/order (old fields from CURRENT SCREEN FORM STATE must NOT carry over!).
+   - Use \`"intent": "update"\` ONLY when the user explicitly edits/adds to the CURRENT SCREEN FORM STATE (e.g. changing existing phone digits, changing qty of an item already on screen, adding shipping, or switching PI/Invoice).
+3. **SELF-CORRECTIONS MID-SENTENCE (MANDATORY):**
    - Users often correct themselves mid-sentence or in follow-up:
-     - Phone correction: "8826083725... 25 nahi 24 hai" -> FINAL phone is \`"8826083724"\`! (Or if editing CURRENT SCREEN FORM STATE where phone is \`8826083725\` and user says "25 nahi 24 kar de" -> output \`"8826083724"\`!).
-     - Quantity correction: "2 kilo Kashmiri chilli ... do ki jagah 5 kilo kar de" -> ONLY 1 item with FINAL qty \`5\`!
-     - Product correction: "Haldi nahi Jeera 10 kilo" -> ONLY \`Jeera\` 10 kg!
-     - Rate correction: "500 nahi 480 ke rate se" -> FINAL rate \`480\`!
-   - Discard crossed-out/earlier values and return ONLY the final intended value.
-3. **INDIAN PHONETIC SPICE MATCHING:**
-   - Match Indian accent variations against the catalog list (e.g., "achari / chhari / achhari masala" -> \`Achari Masala\`, "kasmiri mirchi" -> \`Kashmiri Chilli Powder\`, "haldi" -> Turmeric, "dhaniya" -> Coriander, "jeera" -> Cumin). Put the matching \`matchedProductId\` AND catalog \`spokenName\`.
-4. **DOCUMENT TYPE:**
-   - If user asks for "PI", "proforma", "quotation", or "estimate" -> \`"PI"\`. If updating an existing PI without asking to change type -> keep \`"PI"\`. Otherwise \`"INVOICE"\`.
+     - Phone correction: e.g. "<8_DIGITS>25 nahi 24 hai" -> replace last two digits so ONLY the corrected 10-digit phone is output.
+     - Quantity/Item/Rate correction: "X nahi Y" / "A ki jagah B kar de" -> discard the earlier crossed-out value and return ONLY the final intended item/qty/rate.
+4. **INDIAN PHONETIC SPICE MATCHING:**
+   - Match Hinglish/Hindi spice pronunciations cleanly to the closest product in the catalog list and output \`matchedProductId\` + catalog \`spokenName\`.
+5. **DOCUMENT TYPE:**
+   - "PI", "proforma", "quotation", or "estimate" -> \`"PI"\`. Updating an existing PI without asking to change type -> keep \`"PI"\`. Otherwise \`"INVOICE"\`.
    - When \`"intent": "replace"\`, set unmentioned fields to empty/0 (\`shippingCost: 0\`, \`phone: ""\`, etc.).
 
 OUTPUT STRICT VALID JSON ONLY (no markdown):
 {
+  "noSpeech": false,
   "intent": "replace" or "update",
-  "transcript": "clean verbatim transcript of what user said",
+  "transcript": "clean verbatim transcript of what user actually said (empty string if silent)",
   "docType": "PI" or "INVOICE",
   "poNumber": "",
   "shippingCost": null,
@@ -752,6 +794,7 @@ OUTPUT STRICT VALID JSON ONLY (no markdown):
           rotateToNextKey();
           return enrichParsedResult(parsed, products, customers, 'ai', currentDoc);
         } catch (err) {
+          if (err?.code === 'NO_SPEECH') throw err;
           lastError = err;
           rotateToNextKey();
           if (err.status === 404 || err.status === 400) break;
@@ -765,6 +808,7 @@ OUTPUT STRICT VALID JSON ONLY (no markdown):
     const parsed = await callGeminiServerProxy({ models: modelsToTry, parts, useJsonMime: true });
     return enrichParsedResult(parsed, products, customers, 'ai', currentDoc);
   } catch (err) {
+    if (err?.code === 'NO_SPEECH') throw err;
     lastError = err;
     if (err.status === 404 || err.status === 405 || err.code === 'NO_SERVER_KEYS') {
       proxyMissingKeys = true;
@@ -810,6 +854,11 @@ OUTPUT STRICT VALID JSON ONLY (no markdown):
 }
 
 function enrichParsedResult(parsed, products, customers, sourceTag, currentDoc = null) {
+  if (parsed?.noSpeech === true || (!String(parsed?.transcript || '').trim() && !parsed?.items?.length && !parsed?.customer?.name && !parsed?.customer?.phone)) {
+    const err = new Error('No clear voice heard (if on a phone call, end call first, or speak closer to mic).');
+    err.code = 'NO_SPEECH';
+    throw err;
+  }
   const prodById = new Map(products.map(p => [p.id, p]));
   const custById = new Map(customers.map(c => [c.id, c]));
 

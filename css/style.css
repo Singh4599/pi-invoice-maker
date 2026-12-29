@@ -1150,7 +1150,13 @@ dialog::backdrop { background: rgba(31, 24, 21, 0.45); overflow: hidden; overscr
 @media (max-width: 640px) {
   .app-shell { grid-template-columns: 1fr; }
   .desktop-hamburger, .breadcrumb, .global-search-wrap, .avatar-badge { display: none; }
-  .topbar { height: 64px; }
+  .topbar {
+    position: fixed;
+    inset-block-start: 0;
+    inset-inline: 0;
+    z-index: 35;
+    height: 64px;
+  }
   .mobile-header-brand { display: flex; align-items: center; gap: 11px; }
   .mobile-crest { width: 42px; height: 42px; border-radius: 50%; object-fit: contain; }
   .mobile-brand-title { font-size: 20px; font-weight: 700; line-height: 1.08; }
@@ -1180,7 +1186,7 @@ dialog::backdrop { background: rgba(31, 24, 21, 0.45); overflow: hidden; overscr
     z-index: 50;
   }
 
-  .workspace { padding: 12px 12px 84px 12px; }
+  .workspace { padding: 76px 12px 84px 12px; }
 
   #view-dashboard .hero-banner {
     margin: -12px -12px 12px -12px;

@@ -35,7 +35,7 @@ import {
   findMatchingProducts,
   matchCustomerFromList,
   checkCloudAiAvailability
-} from './voice-ai.js?v=1.4.0';
+} from './voice-ai.js?v=1.5.0';
 import { getCustomGeminiKeys, saveCustomGeminiKeys, getKeyPoolInfo } from './keys.js';
 import { onCloudStatusChange, getActiveFirebaseConfig, saveFirebaseConfigToStorage } from './firebase-config.js';
 
@@ -854,8 +854,9 @@ async function handleMicButtonClick() {
     } catch (err) {
       btn.disabled = false;
       lbl.textContent = 'Speak order';
-      showToast(err.message || 'Microphone access blocked', 'error');
-      showVoiceFeedback(`⚠️ ${escapeHtml(err.message || 'Could not access microphone.')} You can still type the order above.`, 'warn');
+      const msg = err.message || 'Microphone access blocked';
+      showToast(err.code === 'MIC_DENIED' ? 'Mic blocked or busy on call' : msg, 'error');
+      showVoiceFeedback(`⚠️ ${escapeHtml(msg)}`, 'warn');
     }
   } else {
     clearInterval(recTimerInterval);
@@ -866,6 +867,9 @@ async function handleMicButtonClick() {
     timer.hidden = true;
     try {
       const audio = await recorder.stop();
+      if (audio.isSilent) {
+        throw new Error('No audio picked up from mic (if on a phone call, end call first, or type order above).');
+      }
       syncFormScalarsToDoc();
       const parsed = await parseOrderWithAI({
         audioBase64: audio.base64,

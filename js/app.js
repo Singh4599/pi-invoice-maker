@@ -31,12 +31,11 @@ import {
 } from './template-renderer.js';
 import {
   VoiceRecorder,
-  isSpeechRecognitionSupported,
-  createSpeechRecognition,
   parseOrderWithAI,
   findMatchingProducts,
-  matchCustomerFromList
-} from './voice-ai.js?v=1.0.2';
+  matchCustomerFromList,
+  checkCloudAiAvailability
+} from './voice-ai.js?v=1.1.0';
 import { getCustomGeminiKeys, saveCustomGeminiKeys, getKeyPoolInfo } from './keys.js';
 import { onCloudStatusChange, getActiveFirebaseConfig, saveFirebaseConfigToStorage } from './firebase-config.js';
 
@@ -310,13 +309,16 @@ function switchMobilePane(pane) {
   if (pane === 'preview') refreshLivePreview();
 }
 
+let cloudAiInfo = { configured: false, count: 0 };
+
 function updateCountsAndBadges() {
   const el = (id, v) => { const n = document.getElementById(id); if (n) n.textContent = v; };
   el('nav-records-count', records.length);
   el('nav-customers-count', customers.length);
   el('nav-products-count', products.length.toLocaleString('en-US'));
   const keyInfo = getKeyPoolInfo();
-  el('ai-key-status', `AI · ${keyInfo.total} keys`);
+  const totalKeys = keyInfo.total + (cloudAiInfo.configured ? cloudAiInfo.count : 0);
+  el('ai-key-status', totalKeys > 0 ? `AI · ${totalKeys} key${totalKeys === 1 ? '' : 's'}` : 'AI · Add Key');
   renderDashboard();
 }
 
@@ -853,7 +855,15 @@ async function handleMicButtonClick() {
       showToast('Voice order auto-filled!', 'success');
     } catch (err) {
       showToast(err.message || 'Voice processing failed', 'error');
-      showVoiceFeedback(`⚠️ ${escapeHtml(err.message || 'Could not process voice.')} Try typing or using Live Dictate.`, 'warn');
+      if (err.code === 'NO_AI_KEY') {
+        showVoiceFeedback(
+          `⚠️ Gemini API key set nahi hai — <button type="button" id="btn-inline-open-settings" class="btn btn-outline btn-sm" style="margin:0 4px;">⚙️ Open Settings</button> me apni Gemini key paste karo, ya order box me type karke <strong>Auto-fill</strong> dabao.`,
+          'warn'
+        );
+        document.getElementById('btn-inline-open-settings')?.addEventListener('click', openSettingsDialog);
+      } else {
+        showVoiceFeedback(`⚠️ ${escapeHtml(err.message || 'Could not process voice.')} You can also type the order above and click Auto-fill.`, 'warn');
+      }
     } finally {
       btn.disabled = false;
       lbl.textContent = 'Speak order';
@@ -1250,6 +1260,11 @@ function wireEvents() {
   });
   document.getElementById('btn-close-drawer')?.addEventListener('click', closeMobileDrawer);
   document.getElementById('drawer-backdrop')?.addEventListener('click', closeMobileDrawer);
+  document.getElementById('btn-ai-key-shortcut')?.addEventListener('click', () => {
+    closeMobileDrawer();
+    openSettingsDialog();
+    setTimeout(() => document.getElementById('set-gemini-keys')?.focus(), 100);
+  });
 
   // Dashboard recent underline tabs
   document.querySelectorAll('.utab[data-dash-tab]').forEach(tab => {
@@ -2062,6 +2077,11 @@ async function init() {
   loadDocIntoForm(createBlankDoc('INVOICE'));
   renderDashboard();
   wireEvents();
+
+  checkCloudAiAvailability().then(info => {
+    cloudAiInfo = info;
+    updateCountsAndBadges();
+  });
 
   // Attempt Firebase sync if already configured
   await syncWithCloud((what) => {

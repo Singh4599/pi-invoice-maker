@@ -499,6 +499,51 @@ export function parseOrderLocally(rawText, products, customers, currentDoc = nul
   };
 }
 
+async function callGeminiServerProxy({ model, parts, useJsonMime = true, timeoutMs = 15000 }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let resp;
+  try {
+    resp = await fetch('/api/gemini', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({ model, parts, useJsonMime })
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const err = new Error(data.error || `Server proxy (${resp.status})`);
+    err.status = resp.status;
+    err.code = data.code;
+    throw err;
+  }
+
+  const raw = data.text || '';
+  if (!raw) throw new Error('Empty response from AI');
+  const cleaned = raw.replace(/```json/gi, '').replace(/```/g, '').trim();
+  const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+  return JSON.parse(jsonMatch ? jsonMatch[0] : cleaned);
+}
+
+export async function checkCloudAiAvailability() {
+  const host = typeof location !== 'undefined' ? location.hostname : '';
+  if (!host || host === 'localhost' || host === '127.0.0.1' || host.startsWith('192.168.')) {
+    return { configured: false, count: 0 };
+  }
+  try {
+    const resp = await fetch('/api/gemini?ping=1');
+    if (!resp.ok) return { configured: false, count: 0 };
+    const data = await resp.json().catch(() => ({}));
+    return { configured: !!data.configured, count: Number(data.count) || 0 };
+  } catch {
+    return { configured: false, count: 0 };
+  }
+}
+
 // ── GEMINI ROTATING MULTI-KEY / MULTI-MODEL PARSER ────────────────────────────
 async function callGeminiEndpoint({ model, apiKey, parts, useJsonMime = true, timeoutMs = 12000 }) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -632,21 +677,40 @@ OUTPUT STRICT VALID JSON ONLY (no markdown):
   }
 
   const modelsToTry = audioBase64 ? AUDIO_MODELS : TEXT_MODELS;
-  const maxKeysPerModel = Math.min(2, Math.max(1, getAllGeminiKeys().length));
+  const allLocalKeys = getAllGeminiKeys();
+  const maxKeysPerModel = Math.min(2, allLocalKeys.length);
   let lastError = null;
+  let proxyMissingKeys = false;
 
+  // 1) Try user's local browser keys (from Settings) if present
+  if (allLocalKeys.length > 0) {
+    for (const model of modelsToTry) {
+      for (let k = 0; k < maxKeysPerModel; k++) {
+        const apiKey = getActiveKey();
+        if (!apiKey) break;
+        try {
+          const parsed = await callGeminiEndpoint({ model, apiKey, parts, useJsonMime: true });
+          rotateToNextKey();
+          return enrichParsedResult(parsed, products, customers, `ai:${model}`, currentDoc);
+        } catch (err) {
+          lastError = err;
+          rotateToNextKey();
+          if (err.status === 404 || err.status === 400) break;
+        }
+      }
+    }
+  }
+
+  // 2) Fallback to Vercel /api/gemini serverless proxy (reads GEMINI_KEYS env var)
   for (const model of modelsToTry) {
-    for (let k = 0; k < maxKeysPerModel; k++) {
-      const apiKey = getActiveKey();
-      if (!apiKey) break;
-      try {
-        const parsed = await callGeminiEndpoint({ model, apiKey, parts, useJsonMime: true });
-        rotateToNextKey();
-        return enrichParsedResult(parsed, products, customers, `ai:${model}`, currentDoc);
-      } catch (err) {
-        lastError = err;
-        rotateToNextKey();
-        if (err.status === 404 || err.status === 400) break;
+    try {
+      const parsed = await callGeminiServerProxy({ model, parts, useJsonMime: true });
+      return enrichParsedResult(parsed, products, customers, `cloud:${model}`, currentDoc);
+    } catch (err) {
+      lastError = err;
+      if (err.status === 404 || err.status === 405 || err.code === 'NO_SERVER_KEYS') {
+        proxyMissingKeys = true;
+        break;
       }
     }
   }
@@ -655,6 +719,12 @@ OUTPUT STRICT VALID JSON ONLY (no markdown):
     const localRes = parseOrderLocally(transcriptText, products, customers, currentDoc);
     localRes.fallbackReason = lastError?.message || 'AI quota limit reached';
     return localRes;
+  }
+
+  if (!allLocalKeys.length && proxyMissingKeys) {
+    const err = new Error('No Gemini API key set. Settings -> Gemini API Keys me key paste karo (ya Vercel me GEMINI_KEYS set karo).');
+    err.code = 'NO_AI_KEY';
+    throw err;
   }
 
   throw lastError || new Error('Voice AI failed across all rotating keys.');

@@ -278,9 +278,15 @@ export class VoiceRecorder {
 
   async start() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      throw new Error('Microphone recording is not supported on this browser. Please use the Text/Keyboard Mic mode below.');
+      throw new Error('Microphone recording is not supported on this browser. Please type the order below.');
     }
-    this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    this.stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      }
+    });
     this.mimeType = VoiceRecorder.getSupportedMimeType();
     this.chunks = [];
 
@@ -291,7 +297,20 @@ export class VoiceRecorder {
     this.mediaRecorder.ondataavailable = (e) => {
       if (e.data && e.data.size > 0) this.chunks.push(e.data);
     };
-    this.mediaRecorder.start(250);
+
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const done = () => { if (!settled) { settled = true; resolve(); } };
+      this.mediaRecorder.onstart = () => setTimeout(done, 120);
+      this.mediaRecorder.onerror = (e) => { if (!settled) { settled = true; reject(e?.error || new Error('Recorder failed')); } };
+      try {
+        // Record continuous container without 250ms fragmentation; avoids corrupted/clipped leading frames
+        this.mediaRecorder.start();
+        setTimeout(done, 350);
+      } catch (err) {
+        if (!settled) { settled = true; reject(err); }
+      }
+    });
   }
 
   stop() {
@@ -316,12 +335,20 @@ export class VoiceRecorder {
         this.cleanup();
         reject(err);
       };
-      try {
-        this.mediaRecorder.stop();
-      } catch (err) {
-        this.cleanup();
-        reject(err);
-      }
+      // Brief tail buffer so the final spoken digit/word isn't clipped on Stop tap
+      setTimeout(() => {
+        try {
+          if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+            this.mediaRecorder.stop();
+          } else {
+            this.cleanup();
+            reject(new Error('Recorder already stopped'));
+          }
+        } catch (err) {
+          this.cleanup();
+          reject(err);
+        }
+      }, 160);
     });
   }
 
@@ -643,6 +670,7 @@ ${customerContext || '(none saved yet)'}
 ${catalogContext}
 
 CRITICAL UNDERSTANDING RULES:
+0. **CAPTURE FROM START:** Listen from the VERY FIRST millisecond of the audio (users often say the doc type, party name, or first item right at the beginning). Never omit opening words from \`transcript\`.
 1. **INTENT ("replace" vs "update"):**
    - Use \`"intent": "replace"\` when the user describes a NEW customer/order (e.g. "Sonal seher mujhe 5 kilo achari masala...", "Dhruv ke liye PI bana do..."). Old fields from CURRENT SCREEN FORM STATE must NOT carry over!
    - Use \`"intent": "update"\` ONLY when the user is editing/adding to the CURRENT SCREEN FORM STATE (e.g. "number 25 nahi 24 hai", "Kashmiri chilli ko 7 kilo kar de", "isme 2 kilo Jeera aur add kar de", "shipping 200 kar de", "isko PI bana de").

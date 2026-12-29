@@ -31,13 +31,11 @@ import {
 } from './template-renderer.js';
 import {
   VoiceRecorder,
-  isSpeechRecognitionSupported,
-  createSpeechRecognition,
   parseOrderWithAI,
   findMatchingProducts,
   matchCustomerFromList,
   checkCloudAiAvailability
-} from './voice-ai.js?v=1.2.0';
+} from './voice-ai.js?v=1.3.0';
 import { getCustomGeminiKeys, saveCustomGeminiKeys, getKeyPoolInfo } from './keys.js';
 import { onCloudStatusChange, getActiveFirebaseConfig, saveFirebaseConfigToStorage } from './firebase-config.js';
 
@@ -64,8 +62,24 @@ let recorder = null;
 let isRecordingMic = false;
 let recTimerInterval = null;
 let recSeconds = 0;
-let silentSpeechBackupRec = null;
-let silentBackupTranscript = '';
+
+function playMicReadyBeep() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.frequency.value = 880;
+    gain.gain.setValueAtTime(0.06, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.085);
+    setTimeout(() => ctx.close().catch(() => {}), 200);
+  } catch {}
+}
 
 const OWNER_WHATSAPP_NUMBER = '919930099400';
 
@@ -817,44 +831,35 @@ async function handleMicButtonClick() {
   const timer = document.getElementById('mic-timer');
 
   if (!isRecordingMic) {
+    btn.disabled = true;
+    lbl.textContent = 'Starting mic...';
     try {
       recorder = new VoiceRecorder();
       await recorder.start();
       isRecordingMic = true;
       recSeconds = 0;
-      silentBackupTranscript = '';
-      if (isSpeechRecognitionSupported()) {
-        try {
-          silentSpeechBackupRec = createSpeechRecognition({
-            onResult: ({ full }) => { if (full) silentBackupTranscript = full; },
-            onError: () => {},
-            onEnd: () => {}
-          });
-          silentSpeechBackupRec?.start();
-        } catch {
-          silentSpeechBackupRec = null;
-        }
-      }
+      btn.disabled = false;
       btn.classList.add('recording');
-      lbl.textContent = 'Stop & Auto-Fill';
+      lbl.textContent = 'Speak now · Stop';
       timer.hidden = false;
       timer.textContent = '00:00';
+      playMicReadyBeep();
       recTimerInterval = setInterval(() => {
         recSeconds++;
         const m = String(Math.floor(recSeconds / 60)).padStart(2, '0');
         const s = String(recSeconds % 60).padStart(2, '0');
         timer.textContent = `${m}:${s}`;
-        if (recSeconds >= 45) handleMicButtonClick(); // auto-stop at 45s
+        if (recSeconds >= 45) handleMicButtonClick();
       }, 1000);
     } catch (err) {
+      btn.disabled = false;
+      lbl.textContent = 'Speak order';
       showToast(err.message || 'Microphone access blocked', 'error');
       showVoiceFeedback(`⚠️ ${escapeHtml(err.message || 'Could not access microphone.')} You can still type the order above.`, 'warn');
     }
   } else {
     clearInterval(recTimerInterval);
     isRecordingMic = false;
-    try { silentSpeechBackupRec?.stop(); } catch {}
-    silentSpeechBackupRec = null;
     btn.classList.remove('recording');
     btn.disabled = true;
     lbl.textContent = 'Processing Voice...';
@@ -865,7 +870,6 @@ async function handleMicButtonClick() {
       const parsed = await parseOrderWithAI({
         audioBase64: audio.base64,
         audioMime: audio.mimeType,
-        backupTranscript: silentBackupTranscript,
         products,
         customers,
         currentDoc

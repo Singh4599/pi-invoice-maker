@@ -207,18 +207,34 @@ export function findMatchingProducts(query, products, limit = 8) {
 }
 
 function getCompactCatalogListForAudio(products) {
-  // Keep payload compact (~180 distinct core spice names) for sub-2s Vercel execution;
-  // full 1,762-SKU phonetic/fuzzy matcher runs locally after AI returns spokenName.
+  // Sample evenly across every spice category (~200 distinct base names) to stay compact for fast cloud voice;
+  // enrichParsedResult() always matches spokenName across all 1,762 catalog SKUs locally.
+  const byCat = new Map();
+  for (const p of products) {
+    const c = p.category || 'General';
+    if (!byCat.has(c)) byCat.set(c, []);
+    byCat.get(c).push(p);
+  }
   const seen = new Set();
   const sample = [];
-  for (const p of products) {
-    const clean = p.name.replace(' (No Onion No Garlic)', ' (Jain)').trim();
-    const key = clean.split('|')[0].split('-')[0].trim().toLowerCase().slice(0, 26);
-    if (!seen.has(key)) {
-      seen.add(key);
-      sample.push(`${p.id}|${clean}`);
-      if (sample.length >= 180) break;
+  let idx = 0;
+  while (sample.length < 200) {
+    let added = false;
+    for (const list of byCat.values()) {
+      if (idx < list.length) {
+        const p = list[idx];
+        const clean = p.name.replace(' (No Onion No Garlic)', ' (Jain)').trim();
+        const key = clean.split('|')[0].split('-')[0].trim().toLowerCase().slice(0, 24);
+        if (!seen.has(key)) {
+          seen.add(key);
+          sample.push(`${p.id}|${clean}`);
+          if (sample.length >= 200) break;
+        }
+        added = true;
+      }
     }
+    if (!added) break;
+    idx++;
   }
   return sample.join('\n');
 }
@@ -500,9 +516,13 @@ export function parseOrderLocally(rawText, products, customers, currentDoc = nul
   const poMatch = text.match(/(?:po\s*(?:no|#|number)?[:\s-]*)([a-z0-9/-]{2,20})/i);
   const poNumber = poMatch ? poMatch[1] : '';
 
-  const segments = text
+  const cleanedInputText = text
+    .replace(/\b\d{2,4}\s*(?:nahi|nhi|nai|na|not|ki jagah|instead of)\s*\d{2,4}(?:\s*(?:hai|ho|kar\s*de|karo))?/gi, ' ')
+    .replace(/(?:\+91[\s-]*)?[6-9]\d{9}\b/g, ' ');
+
+  const segments = cleanedInputText
     .replace(/\band\b|\baur\b/gi, ',')
-    .split(/[,\n;]+/)
+    .split(/[,\n;—]+/)
     .map(s => s.trim())
     .filter(Boolean);
 
@@ -512,7 +532,7 @@ export function parseOrderLocally(rawText, products, customers, currentDoc = nul
 
   for (const seg of segments) {
     const segL = seg.toLowerCase();
-    if (/^(?:shipping|freight|transport|bhada|phone|mob|mobile|pi|invoice)/.test(segL) && !/\d+\s*(?:kg|kilo|g|gm|pcs|box)/.test(segL)) {
+    if (/^(?:shipping|freight|transport|bhada|phone|mob|mobile|pi|invoice|kar\s*de)/.test(segL) && !/\d+\s*(?:kg|kilo|g|gm|pcs|box)/.test(segL)) {
       continue;
     }
 
@@ -734,7 +754,7 @@ CRITICAL UNDERSTANDING RULES (NEVER INVENT DATA):
      - Phone correction: e.g. "<8_DIGITS>25 nahi 24 hai" -> replace last two digits so ONLY the corrected 10-digit phone is output.
      - Quantity/Item/Rate correction: "X nahi Y" / "A ki jagah B kar de" -> discard the earlier crossed-out value and return ONLY the final intended item/qty/rate.
 4. **INDIAN PHONETIC SPICE MATCHING:**
-   - Match Hinglish/Hindi spice pronunciations cleanly to the closest product in the catalog list and output \`matchedProductId\` + catalog \`spokenName\`.
+   - Convert Hindi spice words to standard English names and output clean \`spokenName\` as heard in the audio (e.g. convert Hindi spice terms cleanly). Only set \`matchedProductId\` if clearly present in the sample list above; otherwise set \`"matchedProductId": ""\` so the full 1,762-item catalog matcher resolves it accurately.
 5. **DOCUMENT TYPE:**
    - "PI", "proforma", "quotation", or "estimate" -> \`"PI"\`. Updating an existing PI without asking to change type -> keep \`"PI"\`. Otherwise \`"INVOICE"\`.
    - When \`"intent": "replace"\`, set unmentioned fields to empty/0 (\`shippingCost: 0\`, \`phone: ""\`, etc.).

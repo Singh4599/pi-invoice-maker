@@ -35,7 +35,7 @@ import {
   findMatchingProducts,
   matchCustomerFromList,
   checkCloudAiAvailability
-} from './voice-ai.js?v=1.5.0';
+} from './voice-ai.js?v=1.6.0';
 import { getCustomGeminiKeys, saveCustomGeminiKeys, getKeyPoolInfo } from './keys.js';
 import { onCloudStatusChange, getActiveFirebaseConfig, saveFirebaseConfigToStorage } from './firebase-config.js';
 
@@ -1063,7 +1063,7 @@ function renderCustomersTable() {
         <td data-label="Custom Rates"><span class="badge badge-custom">${rateCnt} Special Rate${rateCnt === 1 ? '' : 's'}</span></td>
         <td data-label="Actions">
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-primary btn-sm cust-rates" data-id="${escapeHtml(c.id)}">₹ Party Rates</button>
+            <button type="button" class="btn btn-crimson-solid btn-sm cust-rates" data-id="${escapeHtml(c.id)}">₹ Party Rates</button>
             <button type="button" class="btn btn-outline btn-sm cust-edit" data-id="${escapeHtml(c.id)}">Edit</button>
             <button type="button" class="btn btn-dark btn-sm cust-use" data-id="${escapeHtml(c.id)}">+ Bill</button>
           </div>
@@ -1112,7 +1112,7 @@ function renderProductsTable() {
       <td data-label="Actions">
         <div style="display:flex;gap:6px;">
           <button type="button" class="btn btn-outline btn-sm prod-edit" data-id="${escapeHtml(p.id)}">Edit</button>
-          <button type="button" class="btn btn-primary btn-sm prod-add-bill" data-id="${escapeHtml(p.id)}">+ Add</button>
+          <button type="button" class="btn btn-crimson-solid btn-sm prod-add-bill" data-id="${escapeHtml(p.id)}">+ Add</button>
         </div>
       </td>
     </tr>
@@ -1597,8 +1597,10 @@ function wireEvents() {
         refreshLivePreview();
       }
     } else if (e.target.classList.contains('li-rate')) {
-      // Re-render to reveal/update "Save custom rate for party" button once finished editing
+      currentDoc.items[idx].rate = Number(e.target.value) || 0;
+      currentDoc.items[idx].isCustomRate = false;
       renderLineItems();
+      refreshLivePreview();
     }
   });
 
@@ -1808,6 +1810,7 @@ function wireEvents() {
       await voidDocumentRecord(rec.id, reason || 'Cancelled');
       records = getAllRecords();
       renderRecordsTable();
+      updateCountsAndBadges();
       showToast(`${rec.docNumber} marked Void`, 'success');
     }
   });
@@ -1866,6 +1869,7 @@ function wireEvents() {
       applyCustomerToForm(cust);
       switchView('create');
       switchMobilePane('editor');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   });
 
@@ -1976,6 +1980,7 @@ function wireEvents() {
       addCatalogProductToDoc(prod);
       switchView('create');
       switchMobilePane('editor');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       showToast(`Added ${prod.name}`, 'success');
     }
   });
